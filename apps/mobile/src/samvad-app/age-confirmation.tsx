@@ -56,9 +56,8 @@ export default function AgeConfirmationScreen() {
     <SamvadScreen>
       <Title>Confirm that you are 18 or older</Title>
       <Body>
-        Enter your real date of birth. Samvad stores the date so the server can
-        enforce the age requirement; the app no longer confirms your age
-        silently.
+        Enter your real date of birth to confirm that you are eligible. The app
+        sends only your 18+ confirmation when your profile is created.
       </Body>
       <Input
         accessibilityLabel="Date of birth"

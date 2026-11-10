@@ -1,6 +1,10 @@
 import { secureStorage } from '@/platform/secure-storage';
 
-import type { SamvadTokens } from './samvad-auth.api';
+import {
+  isSamvadUnauthorized,
+  refreshSamvadTokens,
+  type SamvadTokens,
+} from './samvad-auth.api';
 
 const samvadTokensStorageKey = 'connecto.samvad.tokens';
 
@@ -49,11 +53,36 @@ export const loadSamvadTokens = async (): Promise<SamvadTokens | null> => {
 
 export const saveSamvadTokens = async (tokens: SamvadTokens) => {
   cachedTokens = tokens;
-  await secureStorage.setItemAsync(samvadTokensStorageKey, JSON.stringify(tokens));
+  await secureStorage.setItemAsync(
+    samvadTokensStorageKey,
+    JSON.stringify(tokens),
+  );
   return tokens;
 };
 
 export const clearSamvadTokens = async () => {
   cachedTokens = null;
   await secureStorage.deleteItemAsync(samvadTokensStorageKey);
+};
+
+export const withSamvadTokenRefresh = async <T>(
+  operation: (accessToken: string) => Promise<T>,
+) => {
+  let tokens = await loadSamvadTokens();
+
+  if (tokens === null) {
+    throw new Error('Your sign-in session expired. Please sign in again.');
+  }
+
+  try {
+    return { result: await operation(tokens.accessToken), tokens };
+  } catch (error: unknown) {
+    if (!isSamvadUnauthorized(error)) {
+      throw error;
+    }
+
+    tokens = await refreshSamvadTokens(tokens.refreshToken);
+    await saveSamvadTokens(tokens);
+    return { result: await operation(tokens.accessToken), tokens };
+  }
 };

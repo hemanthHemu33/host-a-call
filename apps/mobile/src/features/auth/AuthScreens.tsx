@@ -41,21 +41,16 @@ import {
 } from '@/navigation/navigation-store';
 import { appRoutes } from '@/navigation/routes';
 import { useHaptics, useReducedMotionEnabled } from '@/motion/MotionProvider';
-import {
-  getAuthSnapshot,
-  hydrateAuthStore,
-  resetAuthStore,
-} from '@/store/auth.store';
+import { getAuthSnapshot } from '@/store/auth.store';
 
 import {
   buildPhoneNumberFromDraft,
   customerAuthAdapter,
-  isSamvadAuthEnabled,
-  restoreSamvadAuthSession,
 } from './auth.adapters';
 import { useAuthFlowStore } from './auth-flow.store';
 import {
   getNextInvalidAttemptCount,
+  getOtpErrorMessage,
   getOtpResendRemainingSeconds,
   normalizePhoneDigits,
   otpMaxInvalidAttempts,
@@ -66,8 +61,8 @@ import {
   loadPersistedAuthSnapshot,
   persistAuthSnapshot,
 } from './auth.storage';
-import { clearSamvadTokens, saveSamvadTokens } from './samvad-session.storage';
 import { requestGooglePhoneNumberHint } from './phone-number-hint';
+import { saveSamvadTokens } from './samvad-session.storage';
 
 const authRuntimeConfig = parseAuthRuntimeConfig(process.env);
 const loginHeroWidth = 320;
@@ -415,25 +410,7 @@ export function BootstrapScreen() {
 
   const performBootstrap = useCallback(() => {
     loadPersistedAuthSnapshot()
-      .then(async (persistedSnapshot) => {
-        let snapshot = persistedSnapshot;
-
-        if (
-          isSamvadAuthEnabled &&
-          persistedSnapshot.accountStatus === 'active' &&
-          persistedSnapshot.sessionId !== null
-        ) {
-          const restored = await restoreSamvadAuthSession(persistedSnapshot);
-
-          if (restored === null) {
-            snapshot = resetAuthStore();
-            await clearPersistedAuthSnapshot();
-          } else {
-            snapshot = hydrateAuthStore(restored);
-            await persistAuthSnapshot(snapshot);
-          }
-        }
-
+      .then((snapshot) => {
         const route = authRuntimeConfig.mandatoryUpdateRequired
           ? '/mandatory-update'
           : routeFromSnapshot(snapshot);
@@ -564,7 +541,7 @@ function AccountStatusScreen({
               status === 'underage'
                 ? '/(auth)/login'
                 : clearNavigationSession();
-            Promise.all([clearPersistedAuthSnapshot(), clearSamvadTokens()])
+            clearPersistedAuthSnapshot()
               .then(() => {
                 router.replace(route);
               })
@@ -684,8 +661,7 @@ export function LoginScreen() {
       });
       router.replace('/(auth)/otp');
     } catch (error: unknown) {
-      const normalized = normalizeApiError(error);
-      setError(normalized.message);
+      setError(getOtpErrorMessage(error, 'send'));
       setShakeKey((current) => current + 1);
     } finally {
       setSubmitting(false);
@@ -888,6 +864,7 @@ export function LoginScreen() {
               placeholder="Your Mobile Number"
               placeholderTextColor="#8b7d86"
               maxFontSizeMultiplier={1.15}
+              showSoftInputOnFocus
               style={[
                 styles.loginPhoneInput,
                 keyboardVisible ? styles.loginPhoneInputKeyboard : null,
@@ -1221,24 +1198,23 @@ export function OtpVerificationScreen() {
         return;
       }
 
+      if (result.tokens !== undefined) {
+        await saveSamvadTokens(result.tokens);
+      }
+
       const route = completeAuthSession({
         customerRouteTarget: result.customerRouteTarget,
-        hostKycStatus: result.hostKycStatus,
         phoneNumber: result.phoneNumber,
         role: result.role,
         sessionId: result.sessionId,
       });
       haptics.success();
-      if (result.tokens !== undefined) {
-        await saveSamvadTokens(result.tokens);
-      }
       await persistAuthSnapshot(getAuthSnapshot());
       authNavigationInFlight.current = true;
       resetFlow();
       router.replace(route);
     } catch (error: unknown) {
-      const normalized = normalizeApiError(error);
-      setError(normalized.message);
+      setError(getOtpErrorMessage(error, 'verify'));
       setShakeKey((current) => current + 1);
     } finally {
       if (!authNavigationInFlight.current) {
@@ -1269,8 +1245,7 @@ export function OtpVerificationScreen() {
       });
       setOtpCode('');
     } catch (error: unknown) {
-      const normalized = normalizeApiError(error);
-      setError(normalized.message);
+      setError(getOtpErrorMessage(error, 'send'));
     } finally {
       setSubmitting(false);
     }
@@ -1312,10 +1287,7 @@ export function OtpVerificationScreen() {
           keyboardVisible ? styles.otpFormBodyKeyboard : null,
         ]}
       >
-        We sent a code to {phoneNumber}.{' '}
-        {isSamvadAuthEnabled
-          ? 'Enter the code from Firebase to continue.'
-          : 'Mock fixtures expect `246810`.'}
+        We sent a code to {phoneNumber}.
       </Text>
       <Animated.View style={shakeStyle}>
         <View

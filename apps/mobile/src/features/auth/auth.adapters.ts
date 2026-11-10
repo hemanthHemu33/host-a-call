@@ -1,6 +1,7 @@
 import { createApiError, FrontendApiError } from '@connecto/domain';
 
 import { mobileRuntimeConfig } from '@/config/runtime';
+import { getSamvadDeviceContext } from '@/samvad/device';
 import {
   referralContractClient,
   type ReferralCodeValidationContract,
@@ -18,8 +19,10 @@ import {
   isSamvadUnauthorized,
   logoutSamvadSession,
   refreshSamvadTokens,
+  registerSamvadDevice,
   registerSamvadCaller,
   registerSamvadHost,
+  requestSamvadPhoneOtp,
   verifyFirebasePhoneIdentity,
   type SamvadAuthResponse,
   type SamvadKycStatus,
@@ -28,6 +31,7 @@ import {
   clearSamvadTokens,
   loadSamvadTokens,
   saveSamvadTokens,
+  withSamvadTokenRefresh,
 } from './samvad-session.storage';
 import {
   authMockFixtureSchema,
@@ -41,7 +45,11 @@ import {
   type ReferralValidationResult,
   type ReferralValidationOutcome,
 } from './auth.models';
-import type { AuthStoreSnapshot, HostKycStatus, MobileAuthRole } from '@/store/auth.store';
+import type {
+  AuthStoreSnapshot,
+  HostKycStatus,
+  MobileAuthRole,
+} from '@/store/auth.store';
 
 const authRuntimeConfig = parseAuthRuntimeConfig(process.env);
 
@@ -168,11 +176,11 @@ const mapReferralValidationContract = (
   outcome: validation.outcome,
 });
 
-export const isSamvadAuthEnabled =
-  mobileRuntimeConfig.providerMode !== 'mock';
+export const isSamvadAuthEnabled = mobileRuntimeConfig.providerMode !== 'mock';
 
-const toMobileRole = (role: SamvadAuthResponse['user']['role']): MobileAuthRole =>
-  role === 'HOST' ? 'host' : 'customer';
+const toMobileRole = (
+  role: SamvadAuthResponse['user']['role'],
+): MobileAuthRole => (role === 'HOST' ? 'host' : 'customer');
 
 const toHostKycStatus = (input: {
   isDigilockerVerified: boolean;
@@ -195,15 +203,29 @@ const readHostKycStatus = async (
 const samvadResultFromAuthResponse = async (
   response: SamvadAuthResponse,
 ): Promise<Extract<OtpVerificationResult, { kind: 'success' }>> => {
-  const role = toMobileRole(response.user.role);
+  const backendRole = toMobileRole(response.user.role);
+  const hostStatus =
+    backendRole === 'host' &&
+    response.profile !== null &&
+    typeof response.profile.status === 'string'
+      ? response.profile.status
+      : null;
+  const role =
+    backendRole === 'host' && hostStatus !== 'APPROVED'
+      ? ('customer' as const)
+      : backendRole;
   const hostKycStatus =
-    role === 'host'
+    backendRole === 'host'
       ? await readHostKycStatus(response.tokens.accessToken)
       : null;
 
   return {
     customerRouteTarget:
-      response.user.isProfileComplete === true ? 'home' : 'onboarding',
+      backendRole === 'host' && hostStatus !== 'APPROVED'
+        ? 'onboarding'
+        : response.user.isProfileComplete === true
+          ? 'home'
+          : 'onboarding',
     hostKycStatus,
     kind: 'success',
     phoneNumber: response.user.phoneNumber,
@@ -230,13 +252,19 @@ const samvadRegistrationResult = async (response: SamvadAuthResponse) => {
   };
 };
 
-const createSamvadCustomerAuthAdapter = (): CustomerAuthAdapter => ({
+export const createSamvadCustomerAuthAdapter = (
+  reserveOtp = requestSamvadPhoneOtp,
+  sendOtp = requestFirebasePhoneOtp,
+  getDeviceContext = getSamvadDeviceContext,
+  verifyIdentity = verifyFirebasePhoneIdentity,
+): CustomerAuthAdapter => ({
   requestOtp: async ({ phoneNumber }) => {
-    const result = await requestFirebasePhoneOtp(phoneNumber);
+    const reservation = await reserveOtp(phoneNumber);
+    await sendOtp(phoneNumber);
 
     return {
-      requestId: result.requestId,
-      resendAfterSeconds: otpResendCooldownSeconds,
+      requestId: reservation.requestId,
+      resendAfterSeconds: reservation.resendAfterSeconds,
     };
   },
   validateReferralCode: async ({ code }) => ({
@@ -247,37 +275,44 @@ const createSamvadCustomerAuthAdapter = (): CustomerAuthAdapter => ({
   }),
   verifyOtp: async ({ code, phoneNumber }) => {
     const idToken = await confirmFirebasePhoneOtp(code);
-    const response = await verifyFirebasePhoneIdentity({ idToken, phoneNumber });
+    const device = await getDeviceContext();
+    const response = await verifyIdentity({
+      deviceFingerprint: device.deviceFingerprint,
+      ...(device.fcmToken === undefined ? {} : { fcmToken: device.fcmToken }),
+      idToken,
+      phoneNumber,
+    });
     return samvadResultFromAuthResponse(response);
   },
 });
 
 export const registerSamvadAccount = async (input: {
   displayName: string;
-  gender: 'man' | 'woman';
+  gender: 'man' | 'non-binary' | 'prefer-not-to-say' | 'woman';
   matchTags?: string[];
   preferredLanguages?: string[];
   referralCode?: string | null;
 }) => {
-  const tokens = await loadSamvadTokens();
-
-  if (tokens === null) {
-    throw new Error('Your sign-in session expired. Please sign in again.');
+  if (input.gender !== 'man' && input.gender !== 'woman') {
+    throw new Error(
+      'The current account policy supports Male customer and Female Host registration only.',
+    );
   }
 
-  const response =
+  const { result: response } = await withSamvadTokenRefresh((accessToken) =>
     input.gender === 'woman'
-      ? await registerSamvadHost(tokens.accessToken, {
+      ? registerSamvadHost(accessToken, {
           categories: input.matchTags ?? ['Casual Conversation'],
           displayName: input.displayName.trim(),
           languages: input.preferredLanguages ?? ['English', 'Hindi'],
           referralCode: input.referralCode,
         })
-      : await registerSamvadCaller(tokens.accessToken, {
+      : registerSamvadCaller(accessToken, {
           conversationIntents: input.matchTags ?? ['Casual Conversation'],
           displayName: input.displayName.trim(),
           preferredLanguages: input.preferredLanguages ?? ['English', 'Hindi'],
-        });
+        }),
+  );
 
   await saveSamvadTokens(response.tokens);
   return samvadRegistrationResult(response);
@@ -315,23 +350,30 @@ export const restoreSamvadAuthSession = async (
     }
   }
 
-  const role = toMobileRole(profile.user.role);
-  const hostKycStatus =
-    role === 'host'
-      ? await readHostKycStatus(tokens.accessToken)
+  const backendRole = toMobileRole(profile.user.role);
+  const hostStatus =
+    backendRole === 'host' &&
+    profile.profile !== null &&
+    typeof profile.profile.status === 'string'
+      ? profile.profile.status
       : null;
+  const role =
+    backendRole === 'host' && hostStatus !== 'APPROVED'
+      ? ('customer' as const)
+      : backendRole;
 
   return {
     ...snapshot,
     accountStatus: 'active',
     ageGateStatus: 'confirmed',
     customerRouteTarget:
-      role === 'customer'
-        ? profile.user.isProfileComplete
-          ? 'home'
-          : 'onboarding'
-        : null,
-    hostKycStatus,
+      backendRole === 'host' && hostStatus !== 'APPROVED'
+        ? 'onboarding'
+        : role === 'customer'
+          ? profile.user.isProfileComplete
+            ? 'home'
+            : 'onboarding'
+          : null,
     phoneNumber: profile.user.phoneNumber,
     role,
     sessionId: profile.user.id,
@@ -349,6 +391,16 @@ export const logoutCurrentSamvadSession = async () => {
     await clearSamvadTokens();
     await clearFirebasePhoneSession();
   }
+};
+
+export const syncCurrentSamvadDevice = async () => {
+  const device = await getSamvadDeviceContext();
+  await withSamvadTokenRefresh((accessToken) =>
+    registerSamvadDevice(accessToken, {
+      deviceFingerprint: device.deviceFingerprint,
+      ...(device.fcmToken === undefined ? {} : { fcmToken: device.fcmToken }),
+    }),
+  );
 };
 
 export const createMockCustomerAuthAdapter = (): CustomerAuthAdapter => ({

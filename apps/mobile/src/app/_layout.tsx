@@ -22,6 +22,10 @@ import { MotionProvider } from '@/motion/MotionProvider';
 import { MobileQueryProvider } from '@/data/QueryProvider';
 import { fontAssets } from '@/theme/fonts';
 import { loadPersistedAuthSnapshot } from '@/features/auth/auth.storage';
+import {
+  isSamvadAuthEnabled,
+  syncCurrentSamvadDevice,
+} from '@/features/auth/auth.adapters';
 import { useCustomerNotificationRoutingBoundary } from '@/features/customer/customer-notification-routing';
 import { runAfterInitialRender } from '@/utils/defer';
 import { AppGlassBackground } from '@/components/layout/AppGlassBackground';
@@ -39,13 +43,7 @@ export default function RootLayout() {
   useCustomerNotificationRoutingBoundary();
 
   useEffect(() => {
-    const task = runAfterInitialRender(() => {
-      SplashScreen.hideAsync().catch(() => undefined);
-    });
-
-    return () => {
-      task.cancel();
-    };
+    SplashScreen.hide();
   }, []);
 
   useEffect(() => {
@@ -79,6 +77,9 @@ export default function RootLayout() {
         .then((snapshot) => {
           if (active) {
             hydrateNavigationAuth(snapshot);
+            if (snapshot.sessionId !== null && isSamvadAuthEnabled) {
+              void syncCurrentSamvadDevice().catch(() => undefined);
+            }
           }
         })
         .catch(() => undefined);

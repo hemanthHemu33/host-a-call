@@ -44,9 +44,9 @@ describe('Samvad API client', () => {
       'https://samvad.example/api/v1/auth/otp/verify',
       expect.objectContaining({
         body: JSON.stringify({
+          deviceFingerprint: device.deviceFingerprint,
           idToken: 'firebase-id-token',
           phoneNumber: '+919999999999',
-          ...device,
         }),
         method: 'POST',
       }),
@@ -99,6 +99,59 @@ describe('Samvad API client', () => {
     });
   });
 
+  it('loads the Caller home data from the canonical Samvad endpoints', async () => {
+    const responses = [
+      [
+        {
+          avatarUrl: null,
+          categories: ['Friendship'],
+          displayName: 'Ananya',
+          hostLevel: 'SILVER',
+          id: 'host-1',
+          languages: ['English', 'Hindi'],
+          presence: 'ONLINE',
+          rating: 4.8,
+          ratingCount: 42,
+          videoRatePerMinInr: 10,
+          voiceRatePerMinInr: 5,
+        },
+      ],
+      {
+        cashBalanceInr: 100,
+        cashBalancePaise: 10_000,
+        promotionalBalanceInr: 25,
+        promotionalBalancePaise: 2_500,
+        totalUsableInr: 125,
+        totalUsablePaise: 12_500,
+        walletId: 'wallet-1',
+      },
+    ];
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(responses.shift()), { status: 200 }),
+      ),
+    );
+    const api = createSamvadApi('https://samvad.example/api/v1', fetchMock);
+
+    const [hosts, wallet] = await Promise.all([
+      api.getDiscoveryHosts('access-token'),
+      api.getWallet('access-token'),
+    ]);
+
+    expect(hosts[0]?.displayName).toBe('Ananya');
+    expect(wallet.totalUsableInr).toBe(125);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'https://samvad.example/api/v1/discovery/hosts',
+      expect.objectContaining({ method: 'GET' }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://samvad.example/api/v1/wallet',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
   it('rejects a successful HTTP response with an invalid auth payload', async () => {
     const api = createSamvadApi(
       'https://samvad.example/api/v1',
@@ -144,6 +197,16 @@ describe('Samvad API client', () => {
         },
       },
       {
+        objectKey: 'voice-intro/voice-1',
+        publicUrl: 'https://media.example/voice-intro/voice-1',
+        uploadUrl: 'https://uploads.example/voice-intro/voice-1',
+      },
+      {
+        approved: false,
+        message: 'Voice introduction submitted.',
+        voiceIntroUrl: 'https://media.example/voice-intro/voice-1',
+      },
+      {
         isDigilockerVerified: false,
         kycStatus: 'DRAFT',
         message: 'DigiLocker KYC has not yet been initiated or completed.',
@@ -172,6 +235,12 @@ describe('Samvad API client', () => {
             ? input.href
             : input.url;
       requests.push({ init, url });
+      if (url === 'file:///voice.m4a') {
+        return Promise.resolve(new Response('voice-bytes', { status: 200 }));
+      }
+      if (url.startsWith('https://uploads.example/')) {
+        return Promise.resolve(new Response(null, { status: 200 }));
+      }
       return Promise.resolve(
         new Response(JSON.stringify(responses.shift()), { status: 200 }),
       );
@@ -184,9 +253,18 @@ describe('Samvad API client', () => {
       device,
     );
     const registered = await api.registerHost(provisional.tokens.accessToken, {
-      dateOfBirth: '1995-04-21',
+      categories: ['Friendship'],
       displayName: 'Ananya',
       gender: 'FEMALE',
+      languages: ['English', 'Hindi'],
+    });
+    const voiceUpload = await api.createVoiceUpload(
+      registered.tokens.accessToken,
+    );
+    await api.uploadVoiceRecording('file:///voice.m4a', voiceUpload.uploadUrl);
+    await api.saveVoiceIntro(registered.tokens.accessToken, {
+      voiceIntroDurationSeconds: 15,
+      voiceIntroUrl: voiceUpload.publicUrl,
     });
     const initialKyc = await api.getKycStatus(registered.tokens.accessToken);
     const initiation = await api.initiateKyc(registered.tokens.accessToken);
@@ -203,12 +281,18 @@ describe('Samvad API client', () => {
     expect(initiation.isSandbox).toBe(true);
     expect(verifiedKyc.isDigilockerVerified).toBe(true);
     expect(
-      requests.map(({ url }) =>
-        url.replace('https://samvad.example/api/v1/', ''),
-      ),
+      requests
+        .map(({ url }) => url.replace('https://samvad.example/api/v1/', ''))
+        .filter(
+          (url) =>
+            !url.startsWith('file:') &&
+            !url.startsWith('https://uploads.example/'),
+        ),
     ).toEqual([
       'auth/otp/verify',
       'auth/register/host',
+      'storage/presigned-upload-url',
+      'hosts/voice-intro',
       'verification/digilocker/status',
       'verification/digilocker/initiate',
       'verification/digilocker/simulate',
@@ -218,5 +302,16 @@ describe('Samvad API client', () => {
     expect(new Headers(requests[1]?.init?.headers).get('Authorization')).toBe(
       'Bearer access-token',
     );
+    const registrationBody = requests[1]?.init?.body;
+    if (typeof registrationBody !== 'string') {
+      throw new Error('Expected a JSON registration request body.');
+    }
+    expect(JSON.parse(registrationBody)).toEqual({
+      ageConfirmed: true,
+      categories: ['Friendship'],
+      displayName: 'Ananya',
+      gender: 'FEMALE',
+      languages: ['English', 'Hindi'],
+    });
   });
 });

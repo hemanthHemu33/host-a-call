@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { providerModeSchema, type Language } from '@connecto/domain';
+import type { Language } from '@connecto/domain';
 
 import type {
   CustomerGender,
@@ -25,16 +25,6 @@ export type MatchTagOption = {
   value: CustomerMatchTag;
 };
 
-export const onboardingAsyncModeSchema = z.enum([
-  'empty',
-  'failure',
-  'offline',
-  'success',
-]);
-export type OnboardingAsyncMode = z.infer<typeof onboardingAsyncModeSchema>;
-
-const onboardingMutationModeSchema = z.enum(['failure', 'offline', 'success']);
-
 export const onboardingPermissionKindSchema = z.enum([
   'camera',
   'location',
@@ -43,22 +33,6 @@ export const onboardingPermissionKindSchema = z.enum([
 ]);
 export type OnboardingPermissionKind = z.infer<
   typeof onboardingPermissionKindSchema
->;
-
-export const onboardingPermissionDecisionSchema = z.enum([
-  'granted',
-  'not-now',
-]);
-export type OnboardingPermissionDecision = z.infer<
-  typeof onboardingPermissionDecisionSchema
->;
-
-export const onboardingNotificationOutcomeSchema = z.enum([
-  'granted',
-  'not-now',
-]);
-export type OnboardingNotificationOutcome = z.infer<
-  typeof onboardingNotificationOutcomeSchema
 >;
 
 export const onboardingPermissionRequirementSchema = z.object({
@@ -105,20 +79,30 @@ export type HostVoiceVerificationResult = {
   recordingUri: string;
   status: Extract<HostVoiceVerificationStatus, 'pending' | 'verified'>;
   submittedAtIso: string;
+  voiceIntroDurationSeconds: number;
+  voiceIntroUrl: string;
 };
 
 export type HostVoiceVerificationApprovalResult = {
+  rejectionReason: string | null;
   reviewedAtIso: string | null;
-  status: HostVoiceVerificationStatus;
+  status: 'approved' | 'pending' | 'rejected';
 };
 
 export type HostAgreementSubmissionResult = {
   acceptedAtIso: string;
+};
+
+export type HostApplicationSubmissionResult = {
+  submittedAtIso: string;
+};
+
+export type HostKycDocumentSubmissionResult = {
   submittedAtIso: string;
 };
 
 export interface CustomerOnboardingAdapter {
-  getHostVoiceVerificationApproval(input: {
+  getHostApplicationReview(input: {
     submittedAtIso: string;
   }): Promise<HostVoiceVerificationApprovalResult>;
   listLanguages(): Promise<LanguageOption[]>;
@@ -130,7 +114,18 @@ export interface CustomerOnboardingAdapter {
   submitHostAgreement(input: {
     accepted: boolean;
   }): Promise<HostAgreementSubmissionResult>;
+  submitHostApplication(input: {
+    categories: string[];
+    documentType: string;
+    languages: string[];
+    voiceIntroDurationSeconds: number;
+    voiceIntroUrl: string;
+  }): Promise<HostApplicationSubmissionResult>;
+  submitHostKycDocument(input: {
+    document: CustomerOnboardingImageDraft;
+  }): Promise<HostKycDocumentSubmissionResult>;
   submitHostVoiceVerification(input: {
+    durationSeconds: number;
     recordingUri: string;
     sentence: string;
   }): Promise<HostVoiceVerificationResult>;
@@ -149,42 +144,6 @@ export interface CustomerOnboardingAdapter {
     image: CustomerOnboardingImageDraft;
   }): Promise<CustomerOnboardingImageDraft | null>;
 }
-
-export const customerOnboardingRuntimeConfigSchema = z.object({
-  languageMode: onboardingAsyncModeSchema,
-  mediaMode: onboardingMutationModeSchema,
-  notificationOutcome: onboardingNotificationOutcomeSchema,
-  permissionMode: onboardingAsyncModeSchema,
-  profileMode: onboardingMutationModeSchema,
-  providerMode: providerModeSchema.catch('mock'),
-});
-export type CustomerOnboardingRuntimeConfig = z.infer<
-  typeof customerOnboardingRuntimeConfigSchema
->;
-
-export const parseCustomerOnboardingRuntimeConfig = (
-  input: Record<string, string | undefined>,
-): CustomerOnboardingRuntimeConfig =>
-  customerOnboardingRuntimeConfigSchema.parse({
-    languageMode: onboardingAsyncModeSchema
-      .catch('success')
-      .parse(input.EXPO_PUBLIC_CONNECTO_ONBOARDING_LANGUAGE_MODE),
-    mediaMode: onboardingMutationModeSchema
-      .catch('success')
-      .parse(input.EXPO_PUBLIC_CONNECTO_ONBOARDING_MEDIA_MODE),
-    notificationOutcome: onboardingNotificationOutcomeSchema
-      .catch('granted')
-      .parse(input.EXPO_PUBLIC_CONNECTO_ONBOARDING_NOTIFICATION_OUTCOME),
-    permissionMode: onboardingAsyncModeSchema
-      .catch('success')
-      .parse(input.EXPO_PUBLIC_CONNECTO_ONBOARDING_PERMISSION_MODE),
-    profileMode: onboardingMutationModeSchema
-      .catch('success')
-      .parse(input.EXPO_PUBLIC_CONNECTO_ONBOARDING_PROFILE_MODE),
-    providerMode: providerModeSchema.parse(
-      input.EXPO_PUBLIC_CONNECTO_ONBOARDING_PROVIDER ?? 'mock',
-    ),
-  });
 
 export const customerOnboardingLanguageOptions = [
   {
@@ -604,8 +563,9 @@ export const customerOnboardingStepsForDraft = (
         'matchTags',
         'permissions',
         'voiceVerification',
-        'hostApproval',
         'hostAgreement',
+        'kycVerification',
+        'hostApproval',
       ] as const satisfies readonly CustomerOnboardingStep[])
     : ([
         'profile',
@@ -671,13 +631,21 @@ export const resolveCustomerOnboardingStep = (
   }
 
   if (
-    draft.currentStep === 'hostApproval' ||
-    draft.hostVoiceVerificationStatus !== 'verified'
+    draft.currentStep === 'hostAgreement' ||
+    draft.hostAgreementAcceptedAtIso === null
   ) {
-    return 'hostApproval';
+    return 'hostAgreement';
   }
 
-  return 'hostAgreement';
+  if (
+    draft.currentStep === 'kycVerification' ||
+    draft.hostKycSubmittedAtIso === null ||
+    draft.hostApplicationSubmittedAtIso === null
+  ) {
+    return 'kycVerification';
+  }
+
+  return 'hostApproval';
 };
 
 export const filterCustomerOnboardingLanguages = (

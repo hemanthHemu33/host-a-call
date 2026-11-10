@@ -5,7 +5,6 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import {
   RecordingPresets,
   setAudioModeAsync,
@@ -13,6 +12,7 @@ import {
 } from 'expo-audio';
 import {
   Animated,
+  AppState,
   Easing,
   Image,
   Pressable,
@@ -29,15 +29,18 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  IdCard,
   MapPin,
   Mic,
   ShieldCheck,
   Sparkles,
+  UploadCloud,
   UserRound,
+  XCircle,
   type LucideIcon,
 } from 'lucide-react-native';
 
-import { normalizeApiError, queryKeys, type Language } from '@connecto/domain';
+import { normalizeApiError, type Language } from '@connecto/domain';
 
 import { KeyboardScreen } from '@/components/layout';
 import { Button } from '@/components/ui/controls';
@@ -64,7 +67,6 @@ import {
 } from '@/navigation/navigation-store';
 import { appRoutes } from '@/navigation/routes';
 import { useHaptics, useReducedMotionEnabled } from '@/motion/MotionProvider';
-import { frontendServices } from '@/services/adapters';
 import {
   getAuthSnapshot,
   updateCustomerOnboardingDraft,
@@ -77,9 +79,11 @@ import {
 } from '@/store/auth.store';
 
 import { persistAuthSnapshot } from '../auth/auth.storage';
-import { mobileDataIds } from '../data/mobileDataHooks';
+import { registerSamvadAccount } from '../auth/auth.adapters';
+import { customerNotificationNativeBridge } from '../customer/customer-account.native';
 
 import { customerOnboardingAdapter } from './customer-onboarding.adapters';
+import { selectNativeKycDocumentImage } from './customer-onboarding.native';
 import {
   buildCustomerPreferredLanguages,
   buildHostVoiceVerificationSentence,
@@ -89,6 +93,7 @@ import {
   dateOfBirthInputToIsoDate,
   filterCustomerOnboardingLanguages,
   formatDateOfBirthInput,
+  getCustomerMatchTagLabel,
   isHostApplicantDraft,
   resolveCustomerOnboardingStep,
   validateCustomerOnboardingProfileDraft,
@@ -114,6 +119,14 @@ type OnboardingDevicePermissionKind = Extract<
 
 const maxMatchTags = 4;
 
+const kycDocumentTypes = [
+  { label: 'Aadhaar', value: 'aadhaar' },
+  { label: 'PAN card', value: 'pan' },
+  { label: 'Passport', value: 'passport' },
+  { label: 'Driving licence', value: 'driving-licence' },
+] as const;
+type KycDocumentType = (typeof kycDocumentTypes)[number]['value'];
+
 const estimateMatchTagTextWidth = (label: string) =>
   Math.ceil(label.length * ui.type.label.fontSize * 0.58);
 
@@ -132,6 +145,7 @@ type ProfileErrors = {
 const stepTitles = {
   hostAgreement: 'Host agreement',
   hostApproval: 'Waiting for approval',
+  kycVerification: 'KYC verification',
   language: 'Set your languages',
   matchTags: 'Choose match tags',
   permissions: 'Review permissions',
@@ -161,6 +175,7 @@ const stepMetaForDraft = (
 const stepRoutePath = {
   hostAgreement: appRoutes.customerOnboardingHostAgreement.path,
   hostApproval: appRoutes.customerOnboardingHostApproval.path,
+  kycVerification: appRoutes.customerOnboardingKyc.path,
   language: appRoutes.customerOnboardingLanguage.path,
   matchTags: appRoutes.customerOnboardingMatchTags.path,
   permissions: appRoutes.customerOnboardingPermissions.path,
@@ -280,6 +295,7 @@ const ensureOnboardingStep = (
 
   if (
     requestedStep === 'voiceVerification' ||
+    requestedStep === 'kycVerification' ||
     requestedStep === 'hostApproval' ||
     requestedStep === 'hostAgreement'
   ) {
@@ -418,6 +434,79 @@ function StepSection({
       <Text style={styles.sectionTitle}>{title}</Text>
       {children}
     </View>
+  );
+}
+
+function KycUploadCard({
+  actionLabel,
+  body,
+  icon: Icon,
+  image,
+  loading,
+  onPress,
+  testID,
+  title,
+}: {
+  actionLabel: string;
+  body: string;
+  icon: LucideIcon;
+  image: CustomerOnboardingImageDraft | null;
+  loading: boolean;
+  onPress: () => void;
+  testID: string;
+  title: string;
+}) {
+  return (
+    <Card style={styles.kycUploadCard} variant="strong">
+      <View style={styles.kycUploadHeader}>
+        <View style={styles.kycUploadIcon}>
+          <Icon color={ui.color.brand.primary} size={24} />
+        </View>
+        <View style={styles.imageCopy}>
+          <Text style={styles.permissionTitle}>{title}</Text>
+          <Text style={styles.sectionBody}>{body}</Text>
+        </View>
+      </View>
+      <Pressable
+        accessibilityLabel={actionLabel}
+        accessibilityRole="button"
+        disabled={loading}
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.kycDropZone,
+          image === null ? null : styles.kycDropZoneReady,
+          pressed ? styles.kycDropZonePressed : null,
+        ]}
+        testID={testID}
+      >
+        {image === null ? (
+          <>
+            <UploadCloud color={ui.color.brand.primary} size={30} />
+            <Text style={styles.kycDropZoneTitle}>
+              {loading ? 'Opening…' : actionLabel}
+            </Text>
+          </>
+        ) : (
+          <>
+            <Image
+              accessibilityIgnoresInvertColors
+              source={{ uri: image.previewUri }}
+              style={styles.kycPreview}
+            />
+            <View style={styles.kycPreviewCopy}>
+              <View style={styles.kycReadyRow}>
+                <CheckCircle2 color={ui.color.status.success} size={18} />
+                <Text style={styles.kycReadyText}>Ready</Text>
+              </View>
+              <Text numberOfLines={1} style={styles.kycFileName}>
+                {image.sourceName}
+              </Text>
+              <Text style={styles.kycReplaceText}>Tap to replace</Text>
+            </View>
+          </>
+        )}
+      </Pressable>
+    </Card>
   );
 }
 
@@ -1308,7 +1397,6 @@ export function CustomerOnboardingMatchTagsScreen() {
 
 export function CustomerOnboardingPermissionsScreen() {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const onboarding = useAuthStore((state) => state.customerOnboarding);
   const [requirementsState, setRequirementsState] = useState<
     AsyncLoadState<OnboardingPermissionRequirement[]>
@@ -1552,26 +1640,16 @@ export function CustomerOnboardingPermissionsScreen() {
       }
 
       const completedAtIso = new Date().toISOString();
-      const customer = await frontendServices.customer.updateProfile({
-        customerId: mobileDataIds.customerId,
-        profile: {
-          ageConfirmed: true,
-          dateOfBirthIso,
-          displayName: onboarding.displayName.trim(),
-          gender: onboarding.gender,
-          notificationPermission,
-          onboardingCompletedAtIso: completedAtIso,
-          preferredLanguages: buildCustomerPreferredLanguages(
-            onboarding.primaryLanguage,
-            onboarding.secondaryLanguage,
-          ),
-          profileImageUri: onboarding.profileImage?.localUri ?? null,
-        },
-      });
-      queryClient.setQueryData(
-        queryKeys.customer.profile(mobileDataIds.customerId),
-        customer,
+      const preferredLanguages = buildCustomerPreferredLanguages(
+        onboarding.primaryLanguage,
+        onboarding.secondaryLanguage,
       );
+      await registerSamvadAccount({
+        displayName: onboarding.displayName,
+        gender: onboarding.gender,
+        matchTags: onboarding.matchTags.map(getCustomerMatchTagLabel),
+        preferredLanguages,
+      });
 
       if (isHostApplicantDraft(onboarding)) {
         await persistDraftPatch({
@@ -1779,12 +1857,16 @@ const formatRecordingDuration = (durationMillis: number) =>
 export function CustomerOnboardingVoiceVerificationScreen() {
   const router = useRouter();
   const onboarding = useAuthStore((state) => state.customerOnboarding);
-  const recorder = useAudioRecorder(RecordingPresets.LOW_QUALITY);
+  // LOW_QUALITY produces 3GP/AMR on Android, which desktop browsers cannot
+  // review. HIGH_QUALITY records AAC in an M4A/MP4 container.
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [recordingUri, setRecordingUri] = useState<string | null>(
     onboarding.hostVoiceVerificationRecordingUri,
   );
   const [recording, setRecording] = useState(false);
-  const [recordingDurationMillis, setRecordingDurationMillis] = useState(0);
+  const [recordingDurationMillis, setRecordingDurationMillis] = useState(
+    (onboarding.hostVoiceVerificationDurationSeconds ?? 0) * 1000,
+  );
   const [recordingStartedAtMs, setRecordingStartedAtMs] = useState<
     number | null
   >(null);
@@ -1866,6 +1948,8 @@ export function CustomerOnboardingVoiceVerificationScreen() {
       setRecordingStartedAtMs(Date.now());
       setRecordingUri(null);
       await persistDraftPatch({
+        hostVoiceIntroUrl: null,
+        hostVoiceVerificationDurationSeconds: null,
         hostVoiceVerificationRecordingUri: null,
         hostVoiceVerificationStatus: 'not-started',
         hostVoiceVerificationSubmittedAtIso: null,
@@ -1886,6 +1970,13 @@ export function CustomerOnboardingVoiceVerificationScreen() {
     try {
       await recorder.stop();
       const nextUri = recorder.uri ?? recorder.getStatus().url;
+      const durationMillis = Math.max(
+        0,
+        recordingStartedAtMs === null
+          ? recordingDurationMillis
+          : Date.now() - recordingStartedAtMs,
+      );
+      const durationSeconds = Math.ceil(durationMillis / 1000);
 
       if (nextUri === null) {
         setSubmitError('Recording could not be saved. Please try again.');
@@ -1894,8 +1985,13 @@ export function CustomerOnboardingVoiceVerificationScreen() {
 
       setRecording(false);
       setRecordingStartedAtMs(null);
+      setRecordingDurationMillis(durationMillis);
       setRecordingUri(nextUri);
       await persistDraftPatch({
+        hostVoiceVerificationDurationSeconds:
+          durationSeconds >= 10 && durationSeconds <= 30
+            ? durationSeconds
+            : null,
         hostVoiceVerificationRecordingUri: nextUri,
       });
       setSubmitSuccess('Recording saved. Submit it for verification.');
@@ -1921,16 +2017,20 @@ export function CustomerOnboardingVoiceVerificationScreen() {
     try {
       const result =
         await customerOnboardingAdapter.submitHostVoiceVerification({
+          durationSeconds: Math.ceil(recordingDurationMillis / 1000),
           recordingUri,
           sentence: voiceVerificationSentence,
         });
       await persistDraftPatch({
-        currentStep: 'hostApproval',
+        currentStep: 'hostAgreement',
+        hostKycSubmittedAtIso: null,
+        hostVoiceIntroUrl: result.voiceIntroUrl,
+        hostVoiceVerificationDurationSeconds: result.voiceIntroDurationSeconds,
         hostVoiceVerificationRecordingUri: result.recordingUri,
         hostVoiceVerificationStatus: result.status,
         hostVoiceVerificationSubmittedAtIso: result.submittedAtIso,
       });
-      router.replace(stepRoutePath.hostApproval);
+      router.replace(stepRoutePath.hostAgreement);
     } catch (error: unknown) {
       setSubmitError(normalizeApiError(error).message);
     } finally {
@@ -2029,18 +2129,210 @@ export function CustomerOnboardingVoiceVerificationScreen() {
   );
 }
 
+export function CustomerOnboardingKycScreen() {
+  const router = useRouter();
+  const onboarding = useAuthStore((state) => state.customerOnboarding);
+  const [documentType, setDocumentType] = useState<KycDocumentType | null>(
+    onboarding.hostKycDocumentType,
+  );
+  const [documentImage, setDocumentImage] =
+    useState<CustomerOnboardingImageDraft | null>(null);
+  const [mediaAction, setMediaAction] = useState<'document' | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!ensureOnboardingStep(router, 'kycVerification')) {
+      return;
+    }
+
+    queueMicrotask(() => {
+      void persistDraftPatch({
+        currentStep: 'kycVerification',
+      }).catch(() => undefined);
+    });
+  }, [router]);
+
+  const chooseDocument = async () => {
+    setMediaAction('document');
+    setSubmitError(null);
+
+    try {
+      const image = await selectNativeKycDocumentImage();
+      if (image !== null) setDocumentImage(image);
+    } catch (error: unknown) {
+      setSubmitError(normalizeApiError(error).message);
+    } finally {
+      setMediaAction(null);
+    }
+  };
+
+  const continueToReview = async () => {
+    if (documentType === null || documentImage === null) {
+      setSubmitError('Choose an ID type and add its photo.');
+      return;
+    }
+
+    setSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      if (
+        onboarding.hostAgreementAcceptedAtIso === null ||
+        onboarding.hostVoiceIntroUrl === null ||
+        onboarding.hostVoiceVerificationDurationSeconds === null ||
+        onboarding.primaryLanguage === null
+      ) {
+        throw new Error(
+          'Complete the Host Agreement and voice verification before submitting KYC.',
+        );
+      }
+
+      const result = await customerOnboardingAdapter.submitHostKycDocument({
+        document: documentImage,
+      });
+      const application =
+        await customerOnboardingAdapter.submitHostApplication({
+          categories: onboarding.matchTags.map(getCustomerMatchTagLabel),
+          documentType,
+          languages: buildCustomerPreferredLanguages(
+            onboarding.primaryLanguage,
+            onboarding.secondaryLanguage,
+          ),
+          voiceIntroDurationSeconds:
+            onboarding.hostVoiceVerificationDurationSeconds,
+          voiceIntroUrl: onboarding.hostVoiceIntroUrl,
+        });
+      await persistDraftPatch({
+        currentStep: 'hostApproval',
+        hostApplicationSubmittedAtIso: application.submittedAtIso,
+        hostKycDocumentType: documentType,
+        hostKycSubmittedAtIso: result.submittedAtIso,
+      });
+      router.replace(stepRoutePath.hostApproval);
+    } catch (error: unknown) {
+      setSubmitError(normalizeApiError(error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const ready = documentType !== null && documentImage !== null;
+
+  return (
+    <OnboardingScaffold
+      bottomAction={
+        <Button
+          disabled={!ready || mediaAction !== null || submitting}
+          icon={ShieldCheck}
+          loading={submitting}
+          onPress={() => {
+            void continueToReview();
+          }}
+          testID="onboarding-submit-kyc"
+          title="Upload and continue"
+        />
+      }
+      step="kycVerification"
+    >
+      <GlassSurface
+        borderColor="rgba(255,255,255,0.96)"
+        overlayColor="rgba(255,255,255,0.84)"
+        style={styles.introCard}
+        variant="strong"
+      >
+        <Text style={styles.bodyText}>
+          Add one government ID so Connecto can confirm that the account belongs
+          to you.
+        </Text>
+      </GlassSurface>
+
+      <StepSection title="Choose your identity type">
+        <View accessibilityRole="radiogroup" style={styles.kycTypeGrid}>
+          {kycDocumentTypes.map((option) => {
+            const selected = documentType === option.value;
+
+            return (
+              <Pressable
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected }}
+                key={option.value}
+                onPress={() => {
+                  setDocumentType(option.value);
+                  setSubmitError(null);
+                }}
+                style={({ pressed }) => [
+                  styles.kycTypeChip,
+                  selected ? styles.kycTypeChipSelected : null,
+                  pressed ? styles.kycDropZonePressed : null,
+                ]}
+                testID={`onboarding-kyc-document-${option.value}`}
+              >
+                <View
+                  style={[
+                    styles.kycRadio,
+                    selected ? styles.kycRadioSelected : null,
+                  ]}
+                >
+                  {selected ? <View style={styles.kycRadioDot} /> : null}
+                </View>
+                <Text
+                  style={[
+                    styles.kycTypeText,
+                    selected ? styles.kycTypeTextSelected : null,
+                  ]}
+                >
+                  {option.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </StepSection>
+
+      <KycUploadCard
+        actionLabel="Choose identity photo"
+        body="Use a clear, uncropped photo with every edge visible. JPG or PNG."
+        icon={IdCard}
+        image={documentImage}
+        loading={mediaAction === 'document'}
+        onPress={() => {
+          void chooseDocument();
+        }}
+        testID="onboarding-kyc-document-photo"
+        title="Upload proof of identity"
+      />
+
+      {submitError === null ? null : (
+        <Banner message={submitError} title="KYC details needed" tone="error" />
+      )}
+      <View style={styles.kycPrivacyNote}>
+        <ShieldCheck color={ui.color.brand.primary} size={20} />
+        <Text style={styles.kycPrivacyText}>
+          Your identity document is uploaded securely for private review and
+          removed according to Connecto&apos;s KYC retention policy.
+        </Text>
+      </View>
+    </OnboardingScaffold>
+  );
+}
+
 export function CustomerOnboardingHostApprovalScreen() {
   const router = useRouter();
   const onboarding = useAuthStore((state) => state.customerOnboarding);
-  const submittedAtIso = onboarding.hostVoiceVerificationSubmittedAtIso;
+  const submittedAtIso = onboarding.hostApplicationSubmittedAtIso;
   const [checking, setChecking] = useState(false);
+  const [review, setReview] = useState<{
+    rejectionReason: string | null;
+    status: 'pending' | 'rejected';
+  }>({ rejectionReason: null, status: 'pending' });
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const checkApproval = useCallback(
     async (silent = false) => {
       if (submittedAtIso === null) {
-        setSubmitError('Submit voice verification before checking approval.');
-        router.replace(stepRoutePath.voiceVerification);
+        setSubmitError('Submit the host application before checking approval.');
+        router.replace(stepRoutePath.kycVerification);
         return;
       }
 
@@ -2049,20 +2341,35 @@ export function CustomerOnboardingHostApprovalScreen() {
       }
 
       try {
-        const result =
-          await customerOnboardingAdapter.getHostVoiceVerificationApproval({
-            submittedAtIso,
+        setSubmitError(null);
+        const result = await customerOnboardingAdapter.getHostApplicationReview(
+          { submittedAtIso },
+        );
+
+        if (result.status === 'approved') {
+          await customerNotificationNativeBridge.scheduleLocalNotification({
+            body: 'Your host application is approved. You can start hosting now.',
+            deepLink: appRoutes.hostDashboard.path,
+            title: 'Host application approved',
           });
-
-        await persistDraftPatch({
-          currentStep:
-            result.status === 'verified' ? 'hostAgreement' : 'hostApproval',
-          hostVoiceVerificationStatus: result.status,
-        });
-
-        if (result.status === 'verified') {
-          router.replace(stepRoutePath.hostAgreement);
+          const route = completeHostApplicationNavigation({
+            currentStep: 'hostApproval',
+            hostVoiceVerificationStatus: 'verified',
+          });
+          await saveAuthSnapshot();
+          router.replace(route);
+          return;
         }
+
+        if (result.status === 'rejected') {
+          setReview({
+            rejectionReason: result.rejectionReason,
+            status: 'rejected',
+          });
+          return;
+        }
+
+        setReview({ rejectionReason: null, status: 'pending' });
       } catch (error: unknown) {
         if (!silent) {
           setSubmitError(normalizeApiError(error).message);
@@ -2075,6 +2382,30 @@ export function CustomerOnboardingHostApprovalScreen() {
     },
     [router, submittedAtIso],
   );
+
+  const startResubmission = async () => {
+    setChecking(true);
+    setSubmitError(null);
+
+    try {
+      await persistDraftPatch({
+        currentStep: 'voiceVerification',
+        hostAgreementAcceptedAtIso: null,
+        hostApplicationSubmittedAtIso: null,
+        hostKycSubmittedAtIso: null,
+        hostVoiceIntroUrl: null,
+        hostVoiceVerificationDurationSeconds: null,
+        hostVoiceVerificationRecordingUri: null,
+        hostVoiceVerificationStatus: 'not-started',
+        hostVoiceVerificationSubmittedAtIso: null,
+      });
+      router.replace(appRoutes.customerOnboardingVoiceVerification.path);
+    } catch (error: unknown) {
+      setSubmitError(normalizeApiError(error).message);
+    } finally {
+      setChecking(false);
+    }
+  };
 
   useEffect(() => {
     if (!ensureOnboardingStep(router, 'hostApproval')) {
@@ -2089,6 +2420,10 @@ export function CustomerOnboardingHostApprovalScreen() {
   }, [router]);
 
   useEffect(() => {
+    if (review.status === 'rejected') {
+      return;
+    }
+
     const firstCheck = setTimeout(() => {
       void checkApproval(true);
     }, 900);
@@ -2100,7 +2435,25 @@ export function CustomerOnboardingHostApprovalScreen() {
       clearTimeout(firstCheck);
       clearInterval(interval);
     };
-  }, [checkApproval]);
+  }, [checkApproval, review.status]);
+
+  useEffect(() => {
+    if (review.status === 'rejected') {
+      return;
+    }
+
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void checkApproval(true);
+      }
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, [checkApproval, review.status]);
+
+  const rejected = review.status === 'rejected';
 
   return (
     <OnboardingScaffold
@@ -2109,10 +2462,19 @@ export function CustomerOnboardingHostApprovalScreen() {
           <Button
             loading={checking}
             onPress={() => {
+              if (rejected) {
+                void startResubmission();
+                return;
+              }
+
               void checkApproval();
             }}
             testID="onboarding-check-host-approval"
-            title="Check approval status"
+            title={
+              rejected
+                ? 'Update application and resubmit'
+                : 'Check approval status'
+            }
           />
         </View>
       }
@@ -2120,15 +2482,37 @@ export function CustomerOnboardingHostApprovalScreen() {
     >
       <Card style={styles.approvalCard} variant="strong">
         <View style={styles.approvalIcon}>
-          <Clock color={ui.color.brand.primary} size={34} />
+          {rejected ? (
+            <XCircle color={ui.color.status.error} size={34} />
+          ) : (
+            <Clock color={ui.color.brand.primary} size={34} />
+          )}
         </View>
-        <Text style={styles.approvalTitle}>Voice verification submitted</Text>
-        <Text style={styles.approvalBody}>
-          Backend review is in progress. The Host Agreement unlocks
-          automatically after the verification is approved.
+        <Text style={styles.approvalTitle}>
+          {rejected
+            ? 'Application needs changes'
+            : 'Host application submitted'}
         </Text>
-        <StatusBadge label="Under review" tone="warning" />
+        <Text style={styles.approvalBody}>
+          {rejected
+            ? 'Review the reason below, update the requested details, and resubmit your application.'
+            : 'Admin review is in progress. This screen stays active until the application is approved.'}
+        </Text>
+        <StatusBadge
+          label={rejected ? 'Rejected' : 'Under review'}
+          tone={rejected ? 'error' : 'warning'}
+        />
       </Card>
+      {rejected ? (
+        <Banner
+          message={
+            review.rejectionReason ??
+            'Update your application details and submit them for review again.'
+          }
+          title="Reason from the review team"
+          tone="error"
+        />
+      ) : null}
       {submitError === null ? null : (
         <Banner
           message={submitError}
@@ -2140,15 +2524,25 @@ export function CustomerOnboardingHostApprovalScreen() {
         <StepSection title="Review progress">
           <View style={styles.reviewStep}>
             <CheckCircle2 color={ui.color.status.success} size={22} />
-            <Text style={styles.sectionBody}>Recording received</Text>
+            <Text style={styles.sectionBody}>Application received</Text>
           </View>
           <View style={styles.reviewStep}>
-            <Clock color={ui.color.status.warning} size={22} />
-            <Text style={styles.sectionBody}>Backend approval pending</Text>
+            {rejected ? (
+              <XCircle color={ui.color.status.error} size={22} />
+            ) : (
+              <Clock color={ui.color.status.warning} size={22} />
+            )}
+            <Text style={styles.sectionBody}>
+              {rejected ? 'Changes requested by admin' : 'Backend approval pending'}
+            </Text>
           </View>
           <View style={styles.reviewStep}>
             <FileText color={ui.color.text.tertiary} size={22} />
-            <Text style={styles.sectionBody}>Host Agreement locked</Text>
+            <Text style={styles.sectionBody}>
+              {rejected
+                ? 'Host access locked until resubmission'
+                : 'Host access locked'}
+            </Text>
           </View>
         </StepSection>
       </Card>
@@ -2172,6 +2566,7 @@ function AgreementPoint({ body, title }: { body: string; title: string }) {
 
 export function CustomerOnboardingHostAgreementScreen() {
   const router = useRouter();
+  const onboarding = useAuthStore((state) => state.customerOnboarding);
   const [accepted, setAccepted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -2193,16 +2588,24 @@ export function CustomerOnboardingHostAgreementScreen() {
     setSubmitError(null);
 
     try {
+      if (
+        onboarding.hostVoiceIntroUrl === null ||
+        onboarding.hostVoiceVerificationDurationSeconds === null ||
+        onboarding.primaryLanguage === null
+      ) {
+        throw new Error(
+          'Complete voice verification before accepting the Host Agreement.',
+        );
+      }
+
       const result = await customerOnboardingAdapter.submitHostAgreement({
         accepted,
       });
-      const route = completeHostApplicationNavigation({
-        currentStep: 'hostAgreement',
+      await persistDraftPatch({
+        currentStep: 'kycVerification',
         hostAgreementAcceptedAtIso: result.acceptedAtIso,
-        hostApplicationSubmittedAtIso: result.submittedAtIso,
       });
-      await saveAuthSnapshot();
-      router.replace(route);
+      router.replace(stepRoutePath.kycVerification);
     } catch (error: unknown) {
       setSubmitError(normalizeApiError(error).message);
     } finally {
@@ -2230,7 +2633,7 @@ export function CustomerOnboardingHostAgreementScreen() {
               void submitAgreement();
             }}
             testID="onboarding-submit-host-agreement"
-            title="Accept & Submit Application"
+            title="Accept & Continue to KYC"
           />
         </View>
       }
@@ -2243,7 +2646,7 @@ export function CustomerOnboardingHostAgreementScreen() {
         variant="strong"
       >
         <Text style={styles.bodyText}>
-          Review these commitments before submitting the host application.
+          Review these commitments before completing identity verification.
         </Text>
       </GlassSurface>
       {submitError === null ? null : (
@@ -2423,6 +2826,147 @@ const styles = StyleSheet.create({
   },
   introCard: {
     gap: ui.spacing[2],
+  },
+  kycDropZone: {
+    alignItems: 'center',
+    backgroundColor: ui.color.background.surface,
+    borderColor: 'rgba(201,54,116,0.34)',
+    borderRadius: ui.radii.xl,
+    borderStyle: 'dashed',
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    gap: ui.spacing[3],
+    justifyContent: 'center',
+    minHeight: 108,
+    padding: ui.spacing[4],
+  },
+  kycDropZonePressed: {
+    opacity: ui.opacity.pressed,
+  },
+  kycDropZoneReady: {
+    backgroundColor: ui.color.status.successSoft,
+    borderColor: ui.color.status.success,
+    borderStyle: 'solid',
+    justifyContent: 'flex-start',
+  },
+  kycDropZoneTitle: {
+    color: ui.color.brand.primary,
+    fontFamily: ui.font.bold,
+    fontSize: ui.type.body.fontSize,
+    lineHeight: ui.type.body.lineHeight,
+  },
+  kycFileName: {
+    color: ui.color.text.primary,
+    fontFamily: ui.font.semibold,
+    fontSize: ui.type.label.fontSize,
+    lineHeight: ui.type.label.lineHeight,
+  },
+  kycPreview: {
+    backgroundColor: ui.color.background.surfaceMuted,
+    borderRadius: ui.radii.lg,
+    height: 76,
+    width: 76,
+  },
+  kycPreviewCopy: {
+    flex: 1,
+    gap: ui.spacing[1],
+  },
+  kycPrivacyNote: {
+    alignItems: 'flex-start',
+    backgroundColor: ui.color.brand.primarySoft,
+    borderRadius: ui.radii.lg,
+    flexDirection: 'row',
+    gap: ui.spacing[3],
+    padding: ui.spacing[4],
+  },
+  kycPrivacyText: {
+    color: ui.color.text.secondary,
+    flex: 1,
+    fontFamily: ui.font.regular,
+    fontSize: ui.type.caption.fontSize,
+    lineHeight: ui.type.caption.lineHeight,
+  },
+  kycRadio: {
+    alignItems: 'center',
+    borderColor: ui.color.text.tertiary,
+    borderRadius: ui.radii.full,
+    borderWidth: 1.5,
+    height: 18,
+    justifyContent: 'center',
+    width: 18,
+  },
+  kycRadioDot: {
+    backgroundColor: ui.color.text.inverse,
+    borderRadius: ui.radii.full,
+    height: 7,
+    width: 7,
+  },
+  kycRadioSelected: {
+    backgroundColor: ui.color.brand.primary,
+    borderColor: ui.color.brand.primary,
+  },
+  kycReadyRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: ui.spacing[1],
+  },
+  kycReadyText: {
+    color: ui.color.status.success,
+    fontFamily: ui.font.bold,
+    fontSize: ui.type.caption.fontSize,
+    lineHeight: ui.type.caption.lineHeight,
+  },
+  kycReplaceText: {
+    color: ui.color.brand.primary,
+    fontFamily: ui.font.medium,
+    fontSize: ui.type.caption.fontSize,
+    lineHeight: ui.type.caption.lineHeight,
+  },
+  kycTypeChip: {
+    alignItems: 'center',
+    backgroundColor: ui.glass.surfaceFloating,
+    borderColor: ui.glass.borderStrong,
+    borderRadius: ui.radii.full,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: ui.spacing[2],
+    minHeight: ui.minTouch,
+    paddingHorizontal: ui.spacing[3],
+    paddingVertical: ui.spacing[2],
+  },
+  kycTypeChipSelected: {
+    backgroundColor: ui.color.brand.primarySoft,
+    borderColor: ui.color.brand.primary,
+  },
+  kycTypeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: ui.spacing[2],
+  },
+  kycTypeText: {
+    color: ui.color.text.secondary,
+    fontFamily: ui.font.semibold,
+    fontSize: ui.type.label.fontSize,
+    lineHeight: ui.type.label.lineHeight,
+  },
+  kycTypeTextSelected: {
+    color: ui.color.brand.primaryPressed,
+  },
+  kycUploadCard: {
+    gap: ui.spacing[4],
+  },
+  kycUploadHeader: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+    gap: ui.spacing[3],
+  },
+  kycUploadIcon: {
+    alignItems: 'center',
+    backgroundColor: ui.color.brand.primarySoft,
+    borderRadius: ui.radii.full,
+    height: 46,
+    justifyContent: 'center',
+    width: 46,
   },
   inlineActions: {
     flexDirection: 'row',

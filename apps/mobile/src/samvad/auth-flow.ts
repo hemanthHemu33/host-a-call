@@ -18,8 +18,8 @@ export const routeForSamvadSession = (session: SamvadSession) => {
   }
 
   return session.user.role === 'HOST'
-    ? ('/kyc' as const)
-    : ('/account' as const);
+    ? ('/dashboard' as const)
+    : ('/home' as const);
 };
 
 export const ageForDateOfBirth = (value: string, now = new Date()) => {

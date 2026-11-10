@@ -1,3 +1,11 @@
+import {
+  getAuth,
+  signInWithPhoneNumber,
+  signOut,
+} from '@react-native-firebase/auth';
+
+import { mobileRuntimeConfig } from '@/config/runtime';
+
 type FirebasePhoneConfirmation = {
   confirm: (code: string) => Promise<{
     user: {
@@ -8,9 +16,35 @@ type FirebasePhoneConfirmation = {
 
 let confirmation: FirebasePhoneConfirmation | null = null;
 
+const developmentOtpToken = (phoneNumber: string, code: string) =>
+  `connecto-dev-otp:${phoneNumber}:${code}`;
+
+const developmentConfirmation = (
+  phoneNumber: string,
+): FirebasePhoneConfirmation => ({
+  confirm: (code) => {
+    if (code !== mobileRuntimeConfig.dummyOtp.code) {
+      return Promise.reject(new Error('Enter the development OTP shown on this screen.'));
+    }
+
+    return Promise.resolve({
+      user: {
+        getIdToken: () =>
+          Promise.resolve(developmentOtpToken(phoneNumber, code)),
+      },
+    });
+  },
+});
+
 export const requestFirebasePhoneOtp = async (phoneNumber: string) => {
-  const { getAuth, signInWithPhoneNumber } =
-    await import('@react-native-firebase/auth');
+  if (mobileRuntimeConfig.dummyOtp.enabled) {
+    confirmation = developmentConfirmation(phoneNumber);
+
+    return {
+      requestId: `development-${Date.now().toString(36)}`,
+    };
+  }
+
   confirmation = await signInWithPhoneNumber(getAuth(), phoneNumber);
 
   return {
@@ -31,6 +65,10 @@ export const confirmFirebasePhoneOtp = async (code: string) => {
 
 export const clearFirebasePhoneSession = async () => {
   confirmation = null;
-  const { getAuth, signOut } = await import('@react-native-firebase/auth');
+
+  if (mobileRuntimeConfig.dummyOtp.enabled) {
+    return;
+  }
+
   await signOut(getAuth());
 };

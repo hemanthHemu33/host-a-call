@@ -12,6 +12,7 @@ export type CustomerPermissionStatus = 'granted' | 'not-now' | 'unknown';
 export type CustomerOnboardingStep =
   | 'hostAgreement'
   | 'hostApproval'
+  | 'kycVerification'
   | 'language'
   | 'matchTags'
   | 'permissions'
@@ -30,6 +31,8 @@ export type CustomerMatchTag =
   | 'time-pass';
 export type HostVoiceVerificationStatus =
   'not-started' | 'pending' | 'verified';
+export type HostKycDocumentType =
+  'aadhaar' | 'driving-licence' | 'pan' | 'passport';
 
 export type CustomerOnboardingImageDraft = {
   cropLabel: string;
@@ -56,6 +59,10 @@ export type CustomerOnboardingDraft = {
   gender: CustomerGender | null;
   hostAgreementAcceptedAtIso: string | null;
   hostApplicationSubmittedAtIso: string | null;
+  hostKycDocumentType: HostKycDocumentType | null;
+  hostKycSubmittedAtIso: string | null;
+  hostVoiceIntroUrl: string | null;
+  hostVoiceVerificationDurationSeconds: number | null;
   hostVoiceVerificationRecordingUri: string | null;
   hostVoiceVerificationStatus: HostVoiceVerificationStatus;
   hostVoiceVerificationSubmittedAtIso: string | null;
@@ -74,7 +81,6 @@ export type AuthStoreSnapshot = {
   ageGateStatus: AgeGateStatus;
   customerOnboarding: CustomerOnboardingDraft;
   customerRouteTarget: CustomerRouteTarget | null;
-  hostKycStatus: HostKycStatus | null;
   phoneNumber: string | null;
   role: MobileAuthRole | null;
   sessionId: string | null;
@@ -99,7 +105,6 @@ const ageGateStatusSchema = z.enum([
   'unknown',
 ]);
 const authAccountStatusSchema = z.enum(['active', 'blocked', 'suspended']);
-const hostKycStatusSchema = z.enum(['not-started', 'pending', 'verified']);
 const customerRouteTargetSchema = z.enum(['home', 'onboarding']);
 const customerPermissionStatusSchema = z.enum([
   'granted',
@@ -109,11 +114,18 @@ const customerPermissionStatusSchema = z.enum([
 export const customerOnboardingStepSchema = z.enum([
   'hostAgreement',
   'hostApproval',
+  'kycVerification',
   'language',
   'matchTags',
   'permissions',
   'profile',
   'voiceVerification',
+]);
+export const hostKycDocumentTypeSchema = z.enum([
+  'aadhaar',
+  'driving-licence',
+  'pan',
+  'passport',
 ]);
 export const customerGenderSchema = z.enum([
   'man',
@@ -161,6 +173,10 @@ export const initialCustomerOnboardingDraft = {
   gender: null,
   hostAgreementAcceptedAtIso: null,
   hostApplicationSubmittedAtIso: null,
+  hostKycDocumentType: null,
+  hostKycSubmittedAtIso: null,
+  hostVoiceIntroUrl: null,
+  hostVoiceVerificationDurationSeconds: null,
   hostVoiceVerificationRecordingUri: null,
   hostVoiceVerificationStatus: 'not-started',
   hostVoiceVerificationSubmittedAtIso: null,
@@ -190,6 +206,16 @@ export const customerOnboardingDraftSchema = z.object({
   gender: customerGenderSchema.nullable(),
   hostAgreementAcceptedAtIso: z.iso.datetime().nullable(),
   hostApplicationSubmittedAtIso: z.iso.datetime().nullable(),
+  hostKycDocumentType: hostKycDocumentTypeSchema.nullable().default(null),
+  hostKycSubmittedAtIso: z.iso.datetime().nullable().default(null),
+  hostVoiceIntroUrl: z.string().url().nullable().default(null),
+  hostVoiceVerificationDurationSeconds: z
+    .number()
+    .int()
+    .min(10)
+    .max(30)
+    .nullable()
+    .default(null),
   hostVoiceVerificationRecordingUri: z.string().min(1).nullable(),
   hostVoiceVerificationStatus: hostVoiceVerificationStatusSchema,
   hostVoiceVerificationSubmittedAtIso: z.iso.datetime().nullable(),
@@ -212,7 +238,6 @@ export const authStoreSnapshotSchema = z.object({
     initialCustomerOnboardingDraft,
   ),
   customerRouteTarget: customerRouteTargetSchema.nullable(),
-  hostKycStatus: hostKycStatusSchema.nullable().default(null),
   phoneNumber: z.string().min(1).nullable(),
   role: mobileAuthRoleSchema.nullable(),
   sessionId: z.string().min(1).nullable(),
@@ -223,7 +248,6 @@ export const initialAuthStore: AuthStoreSnapshot = {
   ageGateStatus: 'unknown',
   customerOnboarding: { ...initialCustomerOnboardingDraft },
   customerRouteTarget: null,
-  hostKycStatus: null,
   phoneNumber: null,
   role: null,
   sessionId: null,
@@ -272,7 +296,6 @@ export const useAuthStore = create<AuthStoreState>((set) => ({
       accountStatus: null,
       customerOnboarding: { ...initialCustomerOnboardingDraft },
       customerRouteTarget: null,
-      hostKycStatus: null,
       phoneNumber: null,
       role: null,
       sessionId: null,
@@ -326,7 +349,6 @@ export const useAuthStore = create<AuthStoreState>((set) => ({
       accountStatus: status,
       customerOnboarding: { ...initialCustomerOnboardingDraft },
       customerRouteTarget: null,
-      hostKycStatus: null,
       phoneNumber: trimRequired(phoneNumber, 'Phone number'),
       role: null,
       sessionId: null,
@@ -348,13 +370,7 @@ export const useAuthStore = create<AuthStoreState>((set) => ({
     }));
     return getAuthSnapshot();
   },
-  setSession: ({
-    customerRouteTarget,
-    hostKycStatus,
-    phoneNumber,
-    role,
-    sessionId,
-  }) => {
+  setSession: ({ customerRouteTarget, phoneNumber, role, sessionId }) => {
     set((state) => ({
       ...state,
       accountStatus: 'active',
@@ -370,7 +386,6 @@ export const useAuthStore = create<AuthStoreState>((set) => ({
           : { ...initialCustomerOnboardingDraft },
       customerRouteTarget:
         role === 'customer' ? (customerRouteTarget ?? 'home') : null,
-      hostKycStatus: role === 'host' ? (hostKycStatus ?? 'not-started') : null,
       phoneNumber: trimRequired(phoneNumber, 'Phone number'),
       role,
       sessionId: trimRequired(sessionId, 'Auth session id'),
@@ -385,7 +400,6 @@ export const getAuthSnapshot = (): AuthStoreSnapshot => ({
   ageGateStatus: useAuthStore.getState().ageGateStatus,
   customerOnboarding: useAuthStore.getState().customerOnboarding,
   customerRouteTarget: useAuthStore.getState().customerRouteTarget,
-  hostKycStatus: useAuthStore.getState().hostKycStatus,
   phoneNumber: useAuthStore.getState().phoneNumber,
   role: useAuthStore.getState().role,
   sessionId: useAuthStore.getState().sessionId,

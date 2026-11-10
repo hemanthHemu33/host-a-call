@@ -13,10 +13,29 @@ export type SamvadOtpChallenge = SamvadOtpReservation & {
   sentAtMs: number;
 };
 
+export type SamvadOnboardingDraft = {
+  displayName: string;
+  gender: 'FEMALE' | 'MALE' | null;
+  languages: string[];
+  matchTags: string[];
+  voiceDurationSeconds: number | null;
+  voiceRecordingUri: string | null;
+};
+
+export const initialSamvadOnboardingDraft: SamvadOnboardingDraft = {
+  displayName: '',
+  gender: null,
+  languages: [],
+  matchTags: [],
+  voiceDurationSeconds: null,
+  voiceRecordingUri: null,
+};
+
 type SamvadAuthState = {
   accountState: SamvadAccountState | null;
   dateOfBirth: string | null;
   maintenanceMessage: string | null;
+  onboarding: SamvadOnboardingDraft;
   otpChallenge: SamvadOtpChallenge | null;
   phoneNumber: string | null;
   session: SamvadSession | null;
@@ -24,6 +43,7 @@ type SamvadAuthState = {
   setAccountState: (accountState: SamvadAccountState | null) => void;
   setDateOfBirth: (dateOfBirth: string | null) => void;
   setMaintenanceMessage: (message: string | null) => void;
+  updateOnboarding: (patch: Partial<SamvadOnboardingDraft>) => void;
   setOtpChallenge: (challenge: SamvadOtpChallenge | null) => void;
   setPhoneNumber: (phoneNumber: string | null) => void;
   setSession: (session: SamvadSession | null) => void;
@@ -34,6 +54,7 @@ export const useSamvadAuthStore = create<SamvadAuthState>((set) => ({
   accountState: null,
   dateOfBirth: null,
   maintenanceMessage: null,
+  onboarding: { ...initialSamvadOnboardingDraft },
   otpChallenge: null,
   phoneNumber: null,
   session: null,
@@ -47,6 +68,9 @@ export const useSamvadAuthStore = create<SamvadAuthState>((set) => ({
   setMaintenanceMessage: (maintenanceMessage) => {
     set({ maintenanceMessage });
   },
+  updateOnboarding: (patch) => {
+    set((state) => ({ onboarding: { ...state.onboarding, ...patch } }));
+  },
   setOtpChallenge: (otpChallenge) => {
     set({ otpChallenge });
   },
@@ -56,6 +80,12 @@ export const useSamvadAuthStore = create<SamvadAuthState>((set) => ({
   setSession: (session) => {
     set({
       accountState: session?.user.accountState ?? null,
+      ...(session === null
+        ? {
+            dateOfBirth: null,
+            onboarding: { ...initialSamvadOnboardingDraft },
+          }
+        : {}),
       session,
     });
   },

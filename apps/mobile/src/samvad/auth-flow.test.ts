@@ -10,8 +10,12 @@ import {
 const session = (input: {
   isProfileComplete: boolean;
   role: 'CALLER' | 'HOST';
+  voiceIntroSubmitted?: boolean;
 }): SamvadSession => ({
-  profile: null,
+  profile:
+    input.voiceIntroSubmitted === undefined
+      ? null
+      : { voiceIntroSubmitted: input.voiceIntroSubmitted },
   tokens: {
     accessToken: 'access-token',
     refreshToken: 'refresh-token',
@@ -35,7 +39,7 @@ describe('Samvad auth flow', () => {
     expect(normalizeIndianPhoneNumber('+1 415 555 2671')).toBeNull();
   });
 
-  it('routes incomplete, Caller, and Host sessions correctly', () => {
+  it('routes a new session to onboarding and existing roles to their home', () => {
     expect(
       routeForSamvadSession(
         session({ isProfileComplete: false, role: 'CALLER' }),
@@ -45,10 +49,10 @@ describe('Samvad auth flow', () => {
       routeForSamvadSession(
         session({ isProfileComplete: true, role: 'CALLER' }),
       ),
-    ).toBe('/account');
+    ).toBe('/home');
     expect(
       routeForSamvadSession(session({ isProfileComplete: true, role: 'HOST' })),
-    ).toBe('/kyc');
+    ).toBe('/dashboard');
   });
 
   it('calculates the 18+ boundary from a real date of birth', () => {

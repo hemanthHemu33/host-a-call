@@ -1,11 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('@react-native-firebase/auth', () => ({
+  getAuth: vi.fn(),
+  signInWithPhoneNumber: vi.fn(),
+  signOut: vi.fn(),
+}));
+
+vi.mock('@/samvad/device', () => ({
+  getSamvadDeviceContext: vi.fn(() =>
+    Promise.resolve({
+      deviceFingerprint: 'install-test-device',
+      platform: 'android',
+    }),
+  ),
+}));
 
 import {
   createContractBackedCustomerAuthAdapter,
   createMockCustomerAuthAdapter,
+  createSamvadCustomerAuthAdapter,
 } from './auth.adapters';
 import {
   getNextInvalidAttemptCount,
+  getOtpErrorMessage,
   getOtpResendRemainingSeconds,
   parseAuthRuntimeConfig,
 } from './auth.models';
@@ -43,6 +60,32 @@ describe('customer auth fixtures', () => {
     expect(getNextInvalidAttemptCount(0)).toBe(1);
     expect(getNextInvalidAttemptCount(2)).toBe(3);
     expect(getNextInvalidAttemptCount(3)).toBe(3);
+  });
+
+  it.each([
+    [
+      { code: 'auth/invalid-verification-code' },
+      'That verification code is incorrect. Check the SMS and try again.',
+    ],
+    [
+      { code: 'auth/code-expired' },
+      'This verification code has expired. Request a new code.',
+    ],
+    [
+      { code: 'auth/network-request-failed' },
+      'Check your internet connection and try again.',
+    ],
+  ])('maps OTP provider failures to friendly messages', (error, expected) => {
+    expect(getOtpErrorMessage(error, 'verify')).toBe(expected);
+  });
+
+  it('does not expose unknown OTP provider failures', () => {
+    expect(
+      getOtpErrorMessage(
+        new Error('[auth/internal-error] provider detail'),
+        'verify',
+      ),
+    ).toBe('We could not verify the code. Please try again.');
   });
 
   it('treats unknown mock phone numbers as new users by default', () => {
@@ -87,5 +130,33 @@ describe('customer auth fixtures', () => {
       message: 'Referral applied.',
       outcome: 'valid',
     });
+  });
+
+  it('reserves the OTP with Samvad before asking Firebase to send it', async () => {
+    const calls: string[] = [];
+    const adapter = createSamvadCustomerAuthAdapter(
+      (phoneNumber) => {
+        calls.push(`api:${phoneNumber}`);
+        return Promise.resolve({
+          provider: 'firebase-client',
+          remainingResends: 3,
+          requestId: 'otp-request-1',
+          resendAfterSeconds: 30,
+          success: true,
+        });
+      },
+      (phoneNumber) => {
+        calls.push(`firebase:${phoneNumber}`);
+        return Promise.resolve({ requestId: 'firebase-request-1' });
+      },
+    );
+
+    await expect(
+      adapter.requestOtp({ phoneNumber: '+919876543210' }),
+    ).resolves.toEqual({
+      requestId: 'otp-request-1',
+      resendAfterSeconds: 30,
+    });
+    expect(calls).toEqual(['api:+919876543210', 'firebase:+919876543210']);
   });
 });

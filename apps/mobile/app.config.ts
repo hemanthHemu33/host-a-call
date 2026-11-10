@@ -45,6 +45,11 @@ const parseMobileRuntimeConfig = (
 };
 
 const runtimeConfig = parseMobileRuntimeConfig(process.env);
+const runtimeApiUrl = new URL(runtimeConfig.apiBaseUrl);
+const usesAndroidEmulatorApi =
+  runtimeConfig.environment !== 'production' &&
+  runtimeApiUrl.protocol === 'http:' &&
+  runtimeApiUrl.hostname === '10.0.2.2';
 const androidGoogleServicesFile = './google-services.json';
 const iosGoogleServicesFile = './GoogleService-Info.plist';
 const hasAndroidGoogleServices = existsSync(
@@ -78,8 +83,23 @@ const config: ExpoConfig = {
     typedRoutes: true,
   },
   plugins: [
-    ['expo-router', { root: './src/samvad-app' }],
+    ['expo-router', { root: './src/app' }],
     'expo-dev-client',
+    [
+      'expo-splash-screen',
+      {
+        backgroundColor: '#ffffff',
+        android: {
+          drawable: {
+            icon: './assets/splash-screen.xml',
+          },
+        },
+      },
+    ],
+    './plugins/with-phone-number-hint',
+    ...(usesAndroidEmulatorApi
+      ? ['./plugins/with-local-api-network-security']
+      : []),
     ...firebasePlugins,
     [
       './plugins/with-mock-firebase-autolinking',
@@ -90,15 +110,15 @@ const config: ExpoConfig = {
     [
       'expo-image-picker',
       {
+        cameraPermission: 'Allow Connecto to use your camera for video calls.',
         photosPermission:
-          'Allow Connecto to access your photos so you can choose a profile image during onboarding.',
+          'Allow Connecto to access your photos for your profile and KYC identity document during onboarding.',
       },
     ],
     [
       'expo-camera',
       {
-        cameraPermission:
-          'Allow Connecto to use your camera after you request a video upgrade during a live call.',
+        cameraPermission: 'Allow Connecto to use your camera for video calls.',
       },
     ],
     [

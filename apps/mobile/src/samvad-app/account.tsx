@@ -4,11 +4,11 @@ import { useRouter } from 'expo-router';
 import { isUnauthorized, SamvadApiError, samvadApi } from '@/samvad/api';
 import { useSamvadAuthStore } from '@/samvad/auth-state';
 import { clearFirebasePhoneSession } from '@/samvad/firebase-phone';
-import { requestAndRegisterNotificationToken } from '@/samvad/device';
 import { clearSamvadTokens, withSamvadTokenRefresh } from '@/samvad/session';
 
 import {
   Body,
+  GlassCard,
   Notice,
   PrimaryButton,
   SamvadScreen,
@@ -67,27 +67,6 @@ export default function AccountScreen() {
     }
   };
 
-  const enableNotifications = async () => {
-    if (session === null) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const { tokens } = await withSamvadTokenRefresh(
-        session.tokens,
-        requestAndRegisterNotificationToken,
-      );
-      if (tokens !== session.tokens) setSession({ ...session, tokens });
-    } catch (caught: unknown) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : 'Could not register notifications.',
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const signOut = async () => {
     if (session === null) {
       return;
@@ -114,16 +93,28 @@ export default function AccountScreen() {
   const displayName =
     typeof session.profile?.displayName === 'string'
       ? session.profile.displayName
-      : null;
+      : 'Connecto member';
+  const languages = Array.isArray(session.profile?.preferredLanguages)
+    ? session.profile.preferredLanguages.filter(
+        (value): value is string => typeof value === 'string',
+      )
+    : Array.isArray(session.profile?.languages)
+      ? session.profile.languages.filter(
+          (value): value is string => typeof value === 'string',
+        )
+      : [];
 
   return (
     <SamvadScreen>
-      <Title>You are signed in</Title>
-      <Body>{session.user.phoneNumber}</Body>
-      <Notice>
-        Samvad role: {session.user.role === 'HOST' ? 'Host' : 'Caller'}
-      </Notice>
-      {displayName === null ? null : <Notice>Profile: {displayName}</Notice>}
+      <Title>My profile</Title>
+      <GlassCard>
+        <Title>{displayName}</Title>
+        <Body>{session.user.phoneNumber}</Body>
+        <Body>{session.user.role === 'HOST' ? 'Host' : 'Caller'}</Body>
+        {languages.length === 0 ? null : (
+          <Body>Languages: {languages.join(', ')}</Body>
+        )}
+      </GlassCard>
       {session.user.role === 'HOST' ? (
         <PrimaryButton
           onPress={() => {
@@ -132,20 +123,22 @@ export default function AccountScreen() {
         >
           View identity verification
         </PrimaryButton>
-      ) : null}
+      ) : (
+        <PrimaryButton
+          onPress={() => {
+            router.back();
+          }}
+        >
+          Back to home
+        </PrimaryButton>
+      )}
       {error === null ? null : <Notice error>{error}</Notice>}
-      <PrimaryButton
+      <SecondaryButton
         onPress={() => {
           router.push('/edit-profile');
         }}
       >
         Edit profile
-      </PrimaryButton>
-      <SecondaryButton
-        disabled={loading}
-        onPress={() => void enableNotifications()}
-      >
-        Enable notifications on this device
       </SecondaryButton>
       <SecondaryButton
         onPress={() => {

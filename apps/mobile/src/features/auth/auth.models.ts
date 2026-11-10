@@ -143,3 +143,51 @@ export const getNextInvalidAttemptCount = (
   currentAttempts: number,
   maxAttempts: number = otpMaxInvalidAttempts,
 ) => Math.min(maxAttempts, currentAttempts + 1);
+
+export const getOtpErrorMessage = (
+  error: unknown,
+  action: 'send' | 'verify',
+) => {
+  const code =
+    error !== null && typeof error === 'object' && 'code' in error
+      ? String(error.code)
+      : '';
+  const message = error instanceof Error ? error.message : '';
+  const details = `${code} ${message}`.toLowerCase();
+
+  if (details.includes('invalid-phone-number')) {
+    return 'Enter a valid mobile number and try again.';
+  }
+  if (details.includes('invalid-verification-code')) {
+    return 'That verification code is incorrect. Check the SMS and try again.';
+  }
+  if (
+    details.includes('code-expired') ||
+    details.includes('session-expired') ||
+    details.includes('missing-verification') ||
+    details.includes('invalid-verification-id')
+  ) {
+    return 'This verification code has expired. Request a new code.';
+  }
+  if (
+    details.includes('too-many-requests') ||
+    details.includes('quota-exceeded')
+  ) {
+    return action === 'send'
+      ? 'Too many code requests. Please wait before trying again.'
+      : 'Too many unsuccessful attempts. Please wait or request a new code.';
+  }
+  if (details.includes('network-request-failed')) {
+    return 'Check your internet connection and try again.';
+  }
+  if (
+    details.includes('app-not-authorized') ||
+    details.includes('operation-not-allowed')
+  ) {
+    return 'Phone verification is temporarily unavailable. Please try again later.';
+  }
+
+  return action === 'send'
+    ? 'We could not send the verification code. Please try again.'
+    : 'We could not verify the code. Please try again.';
+};

@@ -54,8 +54,9 @@ const fileNameFromAsset = (asset: {
 
 const toOnboardingImageDraft = (
   asset: ImagePicker.ImagePickerAsset,
+  cropLabel = `Square crop ready - ${String(asset.width)}x${String(asset.height)}`,
 ): CustomerOnboardingImageDraft => ({
-  cropLabel: `Square crop ready - ${String(asset.width)}x${String(asset.height)}`,
+  cropLabel,
   localUri: asset.uri,
   previewUri: asset.uri,
   sourceName: fileNameFromAsset(asset),
@@ -147,6 +148,25 @@ export const selectNativeOnboardingProfileImage =
 
 export const updateNativeOnboardingProfileImageCrop = async () =>
   selectNativeOnboardingProfileImage();
+
+export const selectNativeKycDocumentImage = async () => {
+  await ensureMediaLibraryPermission();
+
+  const result = await ImagePicker.launchImageLibraryAsync({
+    allowsEditing: false,
+    mediaTypes: ['images'],
+    quality: 0.9,
+    selectionLimit: 1,
+  });
+  const asset = result.canceled ? undefined : result.assets[0];
+
+  return asset === undefined
+    ? null
+    : toOnboardingImageDraft(
+        asset,
+        `Identity photo ready - ${String(asset.width)}x${String(asset.height)}`,
+      );
+};
 
 export const requestNativeNotificationPermission =
   async (): Promise<CustomerOnboardingNotificationPermissionResult> => {

@@ -299,6 +299,7 @@ export function OTPInput({
           }
         }}
         ref={hiddenInputRef}
+        showSoftInputOnFocus
         style={styles.otpHiddenInput}
         testID={testID === undefined ? undefined : `${testID}-hidden-input`}
         textContentType="oneTimeCode"

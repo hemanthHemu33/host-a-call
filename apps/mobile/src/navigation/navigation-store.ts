@@ -61,6 +61,7 @@ const publicAuthRouteIds = [
 const customerOnboardingRouteIds = [
   'customerOnboardingHostAgreement',
   'customerOnboardingHostApproval',
+  'customerOnboardingKyc',
   'customerOnboardingLanguage',
   'customerOnboardingMatchTags',
   'customerOnboardingPermissions',
@@ -102,6 +103,7 @@ const customerTargetRoute = (
   const routeByStep = {
     hostAgreement: appRoutes.customerOnboardingHostAgreement.path,
     hostApproval: appRoutes.customerOnboardingHostApproval.path,
+    kycVerification: appRoutes.customerOnboardingKyc.path,
     language: appRoutes.customerOnboardingLanguage.path,
     matchTags: appRoutes.customerOnboardingMatchTags.path,
     permissions: appRoutes.customerOnboardingPermissions.path,
@@ -129,10 +131,6 @@ const defaultRouteForAuth = (auth: AuthStoreSnapshot): AppRoutePath => {
 
   if (auth.role === 'customer') {
     return customerTargetRoute(auth.customerRouteTarget, auth);
-  }
-
-  if (auth.hostKycStatus !== 'verified') {
-    return appRoutes.hostOnboardingKyc.path;
   }
 
   return roleHome[auth.role];

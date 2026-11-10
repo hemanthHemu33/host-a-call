@@ -30,10 +30,10 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: [
-      'src/samvad/**/*.test.ts',
-      'src/samvad/**/*.test.tsx',
-      'test/samvad/**/*.test.ts',
-      'test/samvad/**/*.test.tsx',
+      'src/**/*.test.ts',
+      'src/**/*.test.tsx',
+      'test/**/*.test.ts',
+      'test/**/*.test.tsx',
     ],
     server: {
       deps: {

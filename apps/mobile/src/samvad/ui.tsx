@@ -34,6 +34,50 @@ export const Body = ({ children }: PropsWithChildren) => (
   <Text style={styles.body}>{children}</Text>
 );
 
+export const GlassCard = ({ children }: PropsWithChildren) => (
+  <View style={styles.glassCard}>{children}</View>
+);
+
+export const SetupProgress = ({
+  current,
+  total,
+}: {
+  current: number;
+  total: number;
+}) => (
+  <View accessibilityRole="progressbar" style={styles.progressTrack}>
+    <View
+      style={[styles.progressFill, { flex: Math.max(0, current) }]}
+    />
+    <View style={{ flex: Math.max(0, total - current) }} />
+  </View>
+);
+
+export const OptionButton = ({
+  children,
+  onPress,
+  selected,
+}: PropsWithChildren<{
+  onPress: () => void;
+  selected: boolean;
+}>) => (
+  <Pressable
+    accessibilityRole="checkbox"
+    accessibilityState={{ checked: selected }}
+    onPress={onPress}
+    style={({ pressed }) => [
+      styles.optionButton,
+      selected ? styles.optionButtonSelected : null,
+      pressed ? styles.buttonPressed : null,
+    ]}
+  >
+    <Text style={[styles.optionText, selected ? styles.optionTextSelected : null]}>
+      {selected ? '✓  ' : ''}
+      {children}
+    </Text>
+  </Pressable>
+);
+
 export const Notice = ({
   children,
   error = false,
@@ -130,7 +174,7 @@ export const styles = StyleSheet.create({
     width: '100%',
   },
   input: {
-    backgroundColor: '#fff',
+    backgroundColor: 'rgba(255,255,255,0.68)',
     borderColor: '#dfcbd5',
     borderRadius: 12,
     borderWidth: 1,
@@ -151,8 +195,37 @@ export const styles = StyleSheet.create({
     color: '#9d2330',
   },
   noticeInfo: {
-    backgroundColor: '#f6e7f0',
+    backgroundColor: 'rgba(246,231,240,0.72)',
     color: '#713151',
+  },
+  glassCard: {
+    backgroundColor: 'rgba(255,255,255,0.56)',
+    borderColor: 'rgba(255,255,255,0.9)',
+    borderRadius: 22,
+    borderWidth: 1,
+    gap: 14,
+    padding: 18,
+  },
+  optionButton: {
+    backgroundColor: 'rgba(255,255,255,0.5)',
+    borderColor: 'rgba(201,54,116,0.24)',
+    borderRadius: 14,
+    borderWidth: 1,
+    minHeight: 52,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  optionButtonSelected: {
+    backgroundColor: 'rgba(201,54,116,0.12)',
+    borderColor: '#c93674',
+  },
+  optionText: {
+    color: '#4e3d47',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  optionTextSelected: {
+    color: '#9f275a',
   },
   primaryButton: {
     alignItems: 'center',
@@ -167,8 +240,21 @@ export const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
   },
+  progressFill: {
+    backgroundColor: '#c93674',
+    borderRadius: 999,
+    height: '100%',
+  },
+  progressTrack: {
+    backgroundColor: 'rgba(201,54,116,0.16)',
+    borderRadius: 999,
+    flexDirection: 'row',
+    height: 7,
+    overflow: 'hidden',
+    width: '100%',
+  },
   safeArea: {
-    backgroundColor: '#fff6f7',
+    backgroundColor: 'transparent',
     flex: 1,
   },
   secondaryButton: {

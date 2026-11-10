@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'expo-router';
 
-import { isUnauthorized, samvadApi } from '@/samvad/api';
+import { routeForSamvadSession } from '@/samvad/auth-flow';
 import { useSamvadAuthStore } from '@/samvad/auth-state';
-import { saveSamvadTokens, withSamvadTokenRefresh } from '@/samvad/session';
-
 import {
   Body,
+  GlassCard,
   Input,
   Notice,
+  OptionButton,
   PrimaryButton,
   SamvadScreen,
-  SecondaryButton,
+  SetupProgress,
   Title,
 } from '@/samvad/ui';
 
@@ -19,25 +19,23 @@ export default function OnboardingScreen() {
   const router = useRouter();
   const session = useSamvadAuthStore((state) => state.session);
   const dateOfBirth = useSamvadAuthStore((state) => state.dateOfBirth);
-  const setSession = useSamvadAuthStore((state) => state.setSession);
-  const [displayName, setDisplayName] = useState('');
-  const [gender, setGender] = useState<'FEMALE' | 'MALE' | null>(null);
+  const onboarding = useSamvadAuthStore((state) => state.onboarding);
+  const updateOnboarding = useSamvadAuthStore((state) => state.updateOnboarding);
+  const [displayName, setDisplayName] = useState(onboarding.displayName);
+  const [gender, setGender] = useState(onboarding.gender);
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState<'caller' | 'host' | null>(null);
 
   useEffect(() => {
     if (session === null) {
       router.replace('/sign-in');
+    } else if (session.user.isProfileComplete) {
+      router.replace(routeForSamvadSession(session));
     } else if (dateOfBirth === null) {
       router.replace('/age-confirmation');
     }
   }, [dateOfBirth, router, session]);
 
-  const completeProfile = async (role: 'caller' | 'host') => {
-    if (session === null || dateOfBirth === null) {
-      return;
-    }
-
+  const continueSetup = () => {
     const name = displayName.trim();
 
     if (name.length < 2) {
@@ -45,93 +43,56 @@ export default function OnboardingScreen() {
       return;
     }
     if (gender === null) {
-      setError('Select the gender used for role eligibility.');
+      setError('Select your gender to continue.');
       return;
     }
 
-    setSubmitting(role);
-    setError(null);
-
-    try {
-      const { result: nextSession } = await withSamvadTokenRefresh(
-        session.tokens,
-        (accessToken) =>
-          role === 'host'
-            ? samvadApi.registerHost(accessToken, {
-                dateOfBirth,
-                displayName: name,
-                gender,
-              })
-            : samvadApi.registerCaller(accessToken, {
-                dateOfBirth,
-                displayName: name,
-                gender,
-              }),
-      );
-      await saveSamvadTokens(nextSession.tokens);
-      setSession(nextSession);
-      router.replace(role === 'host' ? '/kyc' : '/account');
-    } catch (caught: unknown) {
-      if (isUnauthorized(caught)) {
-        setSession(null);
-        router.replace('/sign-in');
-        return;
-      }
-
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : 'Could not finish your profile.',
-      );
-    } finally {
-      setSubmitting(null);
-    }
+    updateOnboarding({ displayName: name, gender });
+    router.replace('/language');
   };
 
   return (
     <SamvadScreen>
-      <Title>Finish your profile</Title>
+      <SetupProgress current={1} total={4} />
+      <Title>Complete your profile</Title>
       <Body>
-        Samvad created a secure provisional account. Choose how you will use
-        Connecto to complete it.
+        Add the details used for your Connecto profile. Host verification is
+        shown only for eligible Host applicants after voice setup.
       </Body>
-      <Input
-        accessibilityLabel="Display name"
-        autoComplete="name"
-        maxLength={60}
-        onChangeText={setDisplayName}
-        placeholder="Your display name"
-        value={displayName}
-      />
-      <Body>Select your gender</Body>
-      <SecondaryButton
-        onPress={() => {
-          setGender('MALE');
-        }}
-      >
-        {gender === 'MALE' ? '✓ Man selected' : 'Man'}
-      </SecondaryButton>
-      <SecondaryButton
-        onPress={() => {
-          setGender('FEMALE');
-        }}
-      >
-        {gender === 'FEMALE' ? '✓ Woman selected' : 'Woman'}
-      </SecondaryButton>
+      <GlassCard>
+        <Input
+          accessibilityLabel="Display name"
+          autoComplete="name"
+          maxLength={60}
+          onChangeText={(value) => {
+            setDisplayName(value);
+            setError(null);
+          }}
+          placeholder="Your display name"
+          value={displayName}
+        />
+        <Body>Select your gender</Body>
+        <OptionButton
+          onPress={() => {
+            setGender('MALE');
+            setError(null);
+          }}
+          selected={gender === 'MALE'}
+        >
+          Man · continue as Caller
+        </OptionButton>
+        <OptionButton
+          onPress={() => {
+            setGender('FEMALE');
+            setError(null);
+          }}
+          selected={gender === 'FEMALE'}
+        >
+          Woman · apply as Host
+        </OptionButton>
+      </GlassCard>
       {error === null ? null : <Notice error>{error}</Notice>}
-      <PrimaryButton
-        loading={submitting === 'caller'}
-        onPress={() => void completeProfile('caller')}
-      >
-        Continue as Caller
-      </PrimaryButton>
-      <SecondaryButton onPress={() => void completeProfile('host')}>
-        {submitting === 'host' ? 'Creating Host profile…' : 'Apply as Host'}
-      </SecondaryButton>
-      <Notice>
-        Role eligibility is enforced by server configuration. Host applications
-        continue to DigiLocker verification after this step.
-      </Notice>
+      <PrimaryButton onPress={continueSetup}>Continue</PrimaryButton>
     </SamvadScreen>
   );
 }

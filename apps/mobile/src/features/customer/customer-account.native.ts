@@ -82,6 +82,7 @@ export const customerNotificationNativeBridge = {
   },
   subscribeToDeepLinks(listener: (deepLink: string) => void) {
     try {
+      ensureNotificationHandler();
       const subscription =
         Notifications.addNotificationResponseReceivedListener((response) => {
           const deepLink = extractDeepLink(response);

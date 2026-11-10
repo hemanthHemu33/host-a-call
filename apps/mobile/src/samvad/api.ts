@@ -36,10 +36,13 @@ const samvadRegistrationResponseSchema = z.object({
 const samvadKycStatusSchema = z.object({
   age: z.number().optional(),
   bankDetailsSubmitted: z.boolean().optional(),
+  fullName: z.string().optional(),
+  gender: z.string().optional(),
   idNumberMasked: z.string().optional(),
   isDigilockerVerified: z.boolean(),
   kycStatus: z.string().min(1),
   message: z.string().optional(),
+  provider: z.string().optional(),
   voiceIntroSubmitted: z.boolean().optional(),
   verifiedAt: z.iso.datetime().optional(),
 });
@@ -49,6 +52,11 @@ const samvadKycInitiationSchema = z.object({
   instructions: z.string().min(1),
   isSandbox: z.boolean(),
   state: z.string().min(1),
+});
+const voiceUploadTargetSchema = z.object({
+  objectKey: z.string().min(1),
+  publicUrl: z.url(),
+  uploadUrl: z.url(),
 });
 const otpReservationSchema = z.object({
   provider: z.literal('firebase-client'),
@@ -81,6 +89,32 @@ const accountStatusResponseSchema = z.object({
   deletionRequestedAt: z.iso.datetime().nullable(),
   deletionScheduledFor: z.iso.datetime().nullable(),
 });
+const discoveryHostSchema = z.object({
+  avatarUrl: z.string().nullable(),
+  bio: z.string().optional(),
+  categories: z.array(z.string()),
+  displayName: z.string().min(1),
+  hostLevel: z.string().min(1),
+  id: z.string().min(1),
+  languages: z.array(z.string()),
+  presence: z.string().min(1),
+  rating: z.number().nullable(),
+  ratingCount: z.number().int().min(0),
+  videoRatePerMinInr: z.number().nonnegative(),
+  voiceIntroDurationSeconds: z.number().nonnegative().optional(),
+  voiceIntroUrl: z.string().nullable().optional(),
+  voiceRatePerMinInr: z.number().nonnegative(),
+});
+const callerWalletSchema = z.object({
+  cashBalanceInr: z.number(),
+  cashBalancePaise: z.number().int(),
+  promotionalBalanceInr: z.number(),
+  promotionalBalancePaise: z.number().int(),
+  promotionalExpiresAt: z.unknown().optional(),
+  totalUsableInr: z.number(),
+  totalUsablePaise: z.number().int(),
+  walletId: z.string().min(1),
+});
 
 export type SamvadRole = z.infer<typeof samvadRoleSchema>;
 
@@ -98,6 +132,8 @@ export type SamvadAppConfig = z.infer<typeof appConfigSchema>;
 export type SamvadAuthSessionSummary = z.infer<typeof authSessionSummarySchema>;
 export type SamvadAccountStatus = z.infer<typeof accountStatusResponseSchema>;
 export type SamvadOtpReservation = z.infer<typeof otpReservationSchema>;
+export type SamvadDiscoveryHost = z.infer<typeof discoveryHostSchema>;
+export type SamvadCallerWallet = z.infer<typeof callerWalletSchema>;
 
 export type SamvadDeviceContext = {
   deviceFingerprint: string;
@@ -208,20 +244,40 @@ export const createSamvadApi = (
     path: string;
     schema: z.ZodType<T>;
   }): Promise<T> => {
-    const response = await fetchImpl(endpoint(input.path), {
-      body: input.body === undefined ? undefined : JSON.stringify(input.body),
-      headers: {
-        Accept: 'application/json',
-        ...(input.body === undefined
-          ? {}
-          : { 'Content-Type': 'application/json' }),
-        ...(input.accessToken === undefined
-          ? {}
-          : { Authorization: `Bearer ${input.accessToken}` }),
-      },
-      method: input.method,
-    });
+    const requestUrl = endpoint(input.path);
+    const startedAt = Date.now();
+    if (__DEV__) console.info('[api] request', input.method, requestUrl);
+    let response: Response;
+
+    try {
+      response = await fetchImpl(requestUrl, {
+        body: input.body === undefined ? undefined : JSON.stringify(input.body),
+        headers: {
+          Accept: 'application/json',
+          ...(input.body === undefined
+            ? {}
+            : { 'Content-Type': 'application/json' }),
+          ...(input.accessToken === undefined
+            ? {}
+            : { Authorization: `Bearer ${input.accessToken}` }),
+        },
+        method: input.method,
+      });
+    } catch (error: unknown) {
+      if (__DEV__) {
+        console.warn('[api] network failure', input.method, requestUrl, {
+          elapsedMs: Date.now() - startedAt,
+        });
+      }
+      throw error;
+    }
     const payload = await readPayload(response);
+    if (__DEV__) {
+      console.info('[api] response', input.method, requestUrl, {
+        elapsedMs: Date.now() - startedAt,
+        status: response.status,
+      });
+    }
 
     if (!response.ok) {
       const details = errorDetails(payload);
@@ -271,6 +327,20 @@ export const createSamvadApi = (
         method: 'GET',
         path: 'auth/me',
         schema: samvadProfileResponseSchema,
+      }),
+    getDiscoveryHosts: (accessToken: string) =>
+      request<SamvadDiscoveryHost[]>({
+        accessToken,
+        method: 'GET',
+        path: 'discovery/hosts',
+        schema: z.array(discoveryHostSchema),
+      }),
+    getWallet: (accessToken: string) =>
+      request<SamvadCallerWallet>({
+        accessToken,
+        method: 'GET',
+        path: 'wallet',
+        schema: callerWalletSchema,
       }),
     initiateKyc: (accessToken: string) =>
       request<SamvadKycInitiation>({
@@ -336,18 +406,21 @@ export const createSamvadApi = (
     registerCaller: async (
       accessToken: string,
       input: {
-        dateOfBirth: string;
         displayName: string;
         gender: 'FEMALE' | 'MALE';
+        matchTags: string[];
+        preferredLanguages: string[];
       },
     ) =>
       completedRegistrationSession(
         await request<SamvadRegistrationResponse>({
           accessToken,
           body: {
-            conversationIntents: ['Casual Conversation'],
-            ...input,
-            preferredLanguages: ['English', 'Hindi'],
+            ageConfirmed: true,
+            conversationIntents: input.matchTags,
+            displayName: input.displayName,
+            gender: input.gender,
+            preferredLanguages: input.preferredLanguages,
           },
           method: 'POST',
           path: 'auth/register/caller',
@@ -357,24 +430,78 @@ export const createSamvadApi = (
     registerHost: async (
       accessToken: string,
       input: {
-        dateOfBirth: string;
+        categories: string[];
         displayName: string;
         gender: 'FEMALE' | 'MALE';
+        languages: string[];
       },
     ) =>
       completedRegistrationSession(
         await request<SamvadRegistrationResponse>({
           accessToken,
           body: {
-            categories: ['Casual Conversation'],
+            ageConfirmed: true,
             ...input,
-            languages: ['English', 'Hindi'],
           },
           method: 'POST',
           path: 'auth/register/host',
           schema: samvadRegistrationResponseSchema,
         }),
       ),
+    createVoiceUpload: (accessToken: string) =>
+      request<z.infer<typeof voiceUploadTargetSchema>>({
+        accessToken,
+        body: {
+          contentType: 'audio/mp4',
+          prefix: 'voice-intro',
+        },
+        method: 'POST',
+        path: 'storage/presigned-upload-url',
+        schema: voiceUploadTargetSchema,
+      }),
+    uploadVoiceRecording: async (recordingUri: string, uploadUrl: string) => {
+      const recording = await fetchImpl(recordingUri);
+
+      if (!recording.ok) {
+        throw new Error(
+          'The saved voice recording could not be read. Record it again.',
+        );
+      }
+
+      const upload = await fetchImpl(uploadUrl, {
+        body: await recording.blob(),
+        headers: { 'Content-Type': 'audio/mp4' },
+        method: 'PUT',
+      });
+
+      if (!upload.ok) {
+        throw new Error(
+          'The voice recording could not be uploaded. Please try again.',
+        );
+      }
+    },
+    saveVoiceIntro: (
+      accessToken: string,
+      input: {
+        voiceIntroDurationSeconds: number;
+        voiceIntroUrl: string;
+      },
+    ) =>
+      request<{
+        approved: boolean;
+        message: string;
+        voiceIntroUrl: string;
+      }>({
+        accessToken,
+        body: input,
+        method: 'POST',
+        path: 'hosts/voice-intro',
+        schema: z.object({
+          approved: z.boolean(),
+          message: z.string().min(1),
+          voiceIntroUrl: z.url(),
+        }),
+      }),
     simulateKyc: (accessToken: string) =>
       request<unknown>({
         accessToken,
@@ -396,7 +523,14 @@ export const createSamvadApi = (
       device: SamvadDeviceContext,
     ) =>
       request<SamvadSession>({
-        body: { idToken, phoneNumber, ...device },
+        body: {
+          deviceFingerprint: device.deviceFingerprint,
+          ...(device.fcmToken === undefined
+            ? {}
+            : { fcmToken: device.fcmToken }),
+          idToken,
+          phoneNumber,
+        },
         method: 'POST',
         path: 'auth/otp/verify',
         schema: samvadSessionSchema,

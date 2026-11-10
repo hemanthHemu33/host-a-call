@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
@@ -22,8 +22,6 @@ export default function BootstrapScreen() {
     (state) => state.setMaintenanceMessage,
   );
   const setUpdateUrl = useSamvadAuthStore((state) => state.setUpdateUrl);
-  const [error, setError] = useState<string | null>(null);
-
   useEffect(() => {
     let active = true;
 
@@ -44,15 +42,10 @@ export default function BootstrapScreen() {
           router.replace('/mandatory-update');
           return;
         }
-      } catch (caught: unknown) {
-        if (active) {
-          setError(
-            caught instanceof Error
-              ? caught.message
-              : 'Could not check app availability.',
-          );
-        }
-        return;
+      } catch {
+        // Availability checks should never make the local app unusable. If the
+        // backend is offline, continue to the stored-session/sign-in decision.
+        if (__DEV__) console.warn('[auth] App config unavailable; continuing');
       }
 
       const storedTokens = await loadSamvadTokens();
@@ -89,13 +82,9 @@ export default function BootstrapScreen() {
           return;
         }
 
-        if (active) {
-          setError(
-            caught instanceof Error
-              ? caught.message
-              : 'Could not restore your session.',
-          );
-        }
+        // A transient backend outage is not an app-start failure. Keep the
+        // stored tokens for a later retry and let the user reach sign-in.
+        if (active) router.replace('/sign-in');
       }
     };
 
@@ -117,11 +106,7 @@ export default function BootstrapScreen() {
       <Body>
         Connecto is verifying your Samvad account before opening the app.
       </Body>
-      {error === null ? (
-        <Notice>Connecting to Samvad…</Notice>
-      ) : (
-        <Notice error>{error} Restart the app to sign in again.</Notice>
-      )}
+      <Notice>Connecting to Samvad…</Notice>
     </SamvadScreen>
   );
 }

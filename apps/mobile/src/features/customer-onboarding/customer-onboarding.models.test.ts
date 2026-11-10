@@ -11,6 +11,7 @@ import {
   calculateAgeFromDateOfBirthInput,
   dateOfBirthInputToIsoDate,
   formatCustomerMatchTags,
+  customerOnboardingStepsForDraft,
   validateCustomerOnboardingProfileDraft,
   resolveCustomerOnboardingStep,
   validateDateOfBirthInput,
@@ -101,7 +102,7 @@ describe('customer onboarding models', () => {
       resolveCustomerOnboardingStep(
         {
           ...initialCustomerOnboardingDraft,
-          currentStep: 'hostApproval',
+          currentStep: 'hostAgreement',
           dateOfBirthInput: '01/01/2000',
           displayName: 'Customer Two',
           gender: 'woman',
@@ -113,16 +114,38 @@ describe('customer onboarding models', () => {
         },
         referenceDate,
       ),
-    ).toBe('hostApproval');
+    ).toBe('hostAgreement');
 
     expect(
       resolveCustomerOnboardingStep(
         {
           ...initialCustomerOnboardingDraft,
-          currentStep: 'hostAgreement',
+          currentStep: 'kycVerification',
           dateOfBirthInput: '01/01/2000',
           displayName: 'Customer Two',
           gender: 'woman',
+          hostAgreementAcceptedAtIso: '2026-07-16T00:01:00.000Z',
+          hostVoiceVerificationRecordingUri: 'file:///voice.m4a',
+          hostVoiceVerificationStatus: 'pending',
+          hostVoiceVerificationSubmittedAtIso: '2026-07-16T00:00:00.000Z',
+          matchTags: ['friendship'],
+          primaryLanguage: 'English',
+        },
+        referenceDate,
+      ),
+    ).toBe('kycVerification');
+
+    expect(
+      resolveCustomerOnboardingStep(
+        {
+          ...initialCustomerOnboardingDraft,
+          currentStep: 'hostApproval',
+          dateOfBirthInput: '01/01/2000',
+          displayName: 'Customer Two',
+          gender: 'woman',
+          hostAgreementAcceptedAtIso: '2026-07-16T00:01:00.000Z',
+          hostApplicationSubmittedAtIso: '2026-07-16T00:03:00.000Z',
+          hostKycSubmittedAtIso: '2026-07-16T00:01:00.000Z',
           hostVoiceVerificationRecordingUri: 'file:///voice.m4a',
           hostVoiceVerificationStatus: 'verified',
           hostVoiceVerificationSubmittedAtIso: '2026-07-16T00:00:00.000Z',
@@ -131,7 +154,18 @@ describe('customer onboarding models', () => {
         },
         referenceDate,
       ),
-    ).toBe('hostAgreement');
+    ).toBe('hostApproval');
+  });
+
+  it('places the Host Agreement before KYC and approval', () => {
+    expect(
+      customerOnboardingStepsForDraft({ gender: 'woman' }).slice(-4),
+    ).toEqual([
+      'voiceVerification',
+      'hostAgreement',
+      'kycVerification',
+      'hostApproval',
+    ]);
   });
 
   it('returns profile form field errors for invalid draft values', () => {

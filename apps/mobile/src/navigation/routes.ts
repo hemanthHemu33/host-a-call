@@ -32,6 +32,7 @@ export type AppRouteId =
   | 'customerOnboardingMatchTags'
   | 'customerOnboardingPermissions'
   | 'customerOnboardingVoiceVerification'
+  | 'customerOnboardingKyc'
   | 'customerOnboardingHostApproval'
   | 'customerOnboardingHostAgreement'
   | 'customerHome'
@@ -59,7 +60,6 @@ export type AppRouteId =
   | 'hostOnboardingProfile'
   | 'hostOnboardingPhoto'
   | 'hostOnboardingRules'
-  | 'hostOnboardingKyc'
   | 'hostOnboardingVerification'
   | 'hostOnboardingPayout'
   | 'hostOnboardingAgreement'
@@ -368,6 +368,14 @@ export const appRoutes = {
     path: '/(customer-onboarding)/voice-verification',
     title: 'Voice verification',
   },
+  customerOnboardingKyc: {
+    access: customerAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'customerOnboardingKyc',
+    path: '/(customer-onboarding)/kyc',
+    title: 'KYC verification',
+  },
   customerOnboardingHostApproval: {
     access: customerAccess,
     allowLoggedOutDeepLink: false,
@@ -583,14 +591,6 @@ export const appRoutes = {
     id: 'hostOnboardingAgreement',
     path: '/(host-onboarding)/agreement',
     title: 'Host agreement',
-  },
-  hostOnboardingKyc: {
-    access: hostAccess,
-    allowLoggedOutDeepLink: false,
-    backPolicy: 'root',
-    id: 'hostOnboardingKyc',
-    path: '/(host-onboarding)/kyc',
-    title: 'Identity verification',
   },
   hostOnboardingApplicationStates: {
     access: hostAccess,

@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { getDefaultConfig } = require('expo/metro-config');
+const { withNativeWind } = require('nativewind/metro');
 
 const config = getDefaultConfig(__dirname);
 
@@ -33,9 +34,15 @@ for (const extension of ['lottie', 'riv']) {
   }
 }
 
-// The active Samvad route tree uses native styles. The previous NativeWind
-// setup remains with the archived fixture UI and is not part of this bundle.
+const nativeWindTypePath =
+  path.relative(process.cwd(), path.join(__dirname, 'nativewind-env.d.ts')) ||
+  'nativewind-env.d.ts';
+
 /** @type {ReturnType<typeof getDefaultConfig>} */
-const metroConfig = config;
+const metroConfig = withNativeWind(config, {
+  configPath: path.join(__dirname, 'tailwind.config.ts'),
+  input: path.join(__dirname, 'global.css'),
+  typescriptEnvPath: nativeWindTypePath,
+});
 
 module.exports = metroConfig;

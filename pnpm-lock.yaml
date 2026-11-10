@@ -47,6 +47,9 @@ importers:
       '@connecto/design-tokens':
         specifier: workspace:*
         version: link:../../packages/design-tokens
+      '@connecto/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
       '@expo-google-fonts/inter':
         specifier: 0.4.2
         version: 0.4.2
@@ -107,6 +110,9 @@ importers:
       expo-dev-client:
         specifier: ~57.0.7
         version: 57.0.7(expo@57.0.7)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
+      expo-file-system:
+        specifier: ~57.0.1
+        version: 57.0.1(expo@57.0.7)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
       expo-font:
         specifier: ~57.0.1
         version: 57.0.1(expo@57.0.7)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)
@@ -224,6 +230,19 @@ importers:
         version: 4.1.10(@types/node@26.1.1)(msw@2.15.0(@types/node@26.1.1)(typescript@5.9.3))(vite@8.1.4(@types/node@26.1.1)(jiti@1.21.7)(terser@5.49.0)(yaml@2.9.0))
 
   packages/design-tokens:
+    devDependencies:
+      '@connecto/tsconfig':
+        specifier: workspace:*
+        version: link:../tsconfig
+      vitest:
+        specifier: 4.1.10
+        version: 4.1.10(@types/node@26.1.1)(msw@2.15.0(@types/node@26.1.1)(typescript@5.9.3))(vite@8.1.4(@types/node@26.1.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))
+
+  packages/domain:
+    dependencies:
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
     devDependencies:
       '@connecto/tsconfig':
         specifier: workspace:*
