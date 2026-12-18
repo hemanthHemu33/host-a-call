@@ -13,7 +13,6 @@ import { create } from 'zustand';
 
 export const activeCallUnlockDurationMs = 180_000;
 export const activeCallEndConfirmationDurationMs = 30_000;
-export const activeCallTickerIntervalMs = 1_000;
 
 export type ConnectedActiveCallState = Exclude<
   ActiveCallState,
@@ -48,7 +47,7 @@ export type ActiveCallSelfPreviewPosition = {
   y: number;
 };
 
-export type ActiveCallControls = {
+type ActiveCallControls = {
   cameraEnabled: boolean;
   cameraFacing: ActiveCallCameraFacing;
   muted: boolean;
@@ -109,7 +108,7 @@ export const readMonotonicNowMs = () =>
     ? globalThis.performance.now()
     : Date.now();
 
-export const isConnectedActiveCallState = (
+const isConnectedActiveCallState = (
   state: ActiveCallState | null,
 ): state is ConnectedActiveCallState =>
   state !== null &&
@@ -426,7 +425,7 @@ export const setActiveCallMutedStore = (
   },
 });
 
-export const setActiveCallCameraEnabledStore = (
+const setActiveCallCameraEnabledStore = (
   snapshot: CallStoreSnapshot,
   cameraEnabled: boolean,
 ): CallStoreSnapshot => ({
@@ -437,7 +436,7 @@ export const setActiveCallCameraEnabledStore = (
   },
 });
 
-export const setActiveCallCameraFacingStore = (
+const setActiveCallCameraFacingStore = (
   snapshot: CallStoreSnapshot,
   cameraFacing: ActiveCallCameraFacing,
 ): CallStoreSnapshot => ({

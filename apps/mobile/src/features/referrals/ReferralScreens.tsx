@@ -32,12 +32,14 @@ import {
   StatusBadge,
 } from '@/components/ui/surfaces';
 import { ui } from '@/components/ui/theme';
+import { mobileRuntimeConfig } from '@/config/runtime';
 import {
   mobileDataIds,
   useCustomerProfileQuery,
 } from '@/features/data/mobileDataHooks';
 import { useHaptics } from '@/motion/MotionProvider';
 import { appRoutes } from '@/navigation/routes';
+import { pushAppRoute, replaceAppRoute } from '@/navigation/typed-navigation';
 import { useAuthStore } from '@/store/auth.store';
 
 import {
@@ -320,12 +322,14 @@ export function CustomerReferralOverviewScreen() {
     readParam(params.incomingCode)?.trim().toUpperCase() ?? '';
   const haptics = useHaptics();
   const reducedMotionEnabled = useReducedMotion();
-  const profileQuery = useCustomerProfileQuery();
+  const connected = mobileRuntimeConfig.providerMode !== 'mock';
+  const accountId = useAuthStore((state) => state.sessionId);
+  const profileQuery = useCustomerProfileQuery(!connected);
   const [snackbarNotice, setSnackbarNotice] = useState<string | null>(null);
   const [copyScale] = useState(() => new Animated.Value(1));
 
   const ownReferralCode = useMemo(() => {
-    if (profileQuery.data === undefined) {
+    if (connected || profileQuery.data === undefined) {
       return '';
     }
 
@@ -333,10 +337,12 @@ export function CustomerReferralOverviewScreen() {
       profileQuery.data.displayName,
       profileQuery.data.id,
     );
-  }, [profileQuery.data]);
+  }, [connected, profileQuery.data]);
 
   const overviewQuery = useReferralOverviewQuery(
-    profileQuery.data?.id ?? mobileDataIds.customerId,
+    connected
+      ? (accountId ?? '')
+      : (profileQuery.data?.id ?? mobileDataIds.customerId),
     ownReferralCode,
   );
   const shareMutation = useShareReferralMutation();
@@ -376,13 +382,18 @@ export function CustomerReferralOverviewScreen() {
     ]).start();
   };
 
-  if (profileQuery.isPending || overviewQuery.isPending) {
+  if ((!connected && profileQuery.isPending) || overviewQuery.isPending) {
     return <ReferralSkeletonScreen title="Refer & Earn" />;
   }
 
-  if (profileQuery.isError || overviewQuery.isError) {
+  if (
+    (!connected && profileQuery.isError) ||
+    (overviewQuery.isError && overviewQuery.data === undefined)
+  ) {
     const error = normalizeApiError(
-      profileQuery.isError ? profileQuery.error : overviewQuery.error,
+      !connected && profileQuery.isError
+        ? profileQuery.error
+        : overviewQuery.error,
     );
 
     return (
@@ -394,7 +405,7 @@ export function CustomerReferralOverviewScreen() {
         <ErrorState
           message={error.message}
           onRetry={() => {
-            void profileQuery.refetch();
+            if (!connected) void profileQuery.refetch();
             void overviewQuery.refetch();
           }}
           title={error.code === 'offline' ? 'Offline' : 'Could not load'}
@@ -405,12 +416,13 @@ export function CustomerReferralOverviewScreen() {
 
   const overview = overviewQuery.data;
   const joinedRewardRecord =
+    overview.joinedReward ??
     overview.history.find((record) => record.perspective === 'new-customer') ??
     null;
   const shareInput = {
     code: overview.ownReferralCode,
-    link: overview.shareLink,
-    message: overview.shareMessage,
+    link: overview.shareLink ?? '',
+    message: overview.shareMessage ?? '',
   };
 
   return (
@@ -442,8 +454,9 @@ export function CustomerReferralOverviewScreen() {
                 <Text style={styles.codeValue}>{overview.ownReferralCode}</Text>
               </Animated.View>
               <Text style={styles.body}>
-                Share your code or deep link. Rewards never move instantly on a
-                signup alone.
+                {overview.sharingAvailable
+                  ? 'Share your code or deep link. Rewards never move instantly on signup alone.'
+                  : 'Invitations are unavailable. Your saved rewards remain readable.'}
               </Text>
             </View>
             <View style={styles.heroIconWrap}>
@@ -453,12 +466,13 @@ export function CustomerReferralOverviewScreen() {
           <View style={styles.linkShell}>
             <Link2 color={ui.color.text.secondary} size={18} />
             <Text numberOfLines={2} style={styles.linkValue}>
-              {overview.shareLink}
+              {overview.shareLink ?? 'Invitations unavailable'}
             </Text>
           </View>
           <View style={styles.actionRow}>
             <Button
               icon={Share2}
+              disabled={!overview.sharingAvailable}
               loading={shareMutation.isPending}
               onPress={() => {
                 shareMutation.mutate(shareInput, {
@@ -475,6 +489,7 @@ export function CustomerReferralOverviewScreen() {
             />
             <Button
               icon={Copy}
+              disabled={!overview.sharingAvailable}
               loading={copyMutation.isPending}
               onPress={() => {
                 copyMutation.mutate(shareInput, {
@@ -514,12 +529,20 @@ export function CustomerReferralOverviewScreen() {
           <RewardCopyCard
             body="New customers earn this only after the first qualified add money, paid call, and verification."
             label="New-customer reward"
-            reward={formatReferralCurrency(overview.rewardAmounts.newCustomer)}
+            reward={
+              overview.rewardAmounts
+                ? formatReferralCurrency(overview.rewardAmounts.newCustomer)
+                : 'Unavailable'
+            }
           />
           <RewardCopyCard
-            body="You earn this only after your invitee completes the same milestones and clears verification."
+            body="Your reward requires the saved cash-spending qualification and reward checks."
             label="Referrer reward"
-            reward={formatReferralCurrency(overview.rewardAmounts.referrer)}
+            reward={
+              overview.rewardAmounts
+                ? formatReferralCurrency(overview.rewardAmounts.referrer)
+                : 'Unavailable'
+            }
           />
         </View>
 
@@ -528,12 +551,12 @@ export function CustomerReferralOverviewScreen() {
           title="Your reward progress"
         />
         <JoinedRewardSummary
-          appliedReferralCode={profileQuery.data.referralCode ?? null}
+          appliedReferralCode={overview.appliedReferralCode}
           record={joinedRewardRecord}
         />
 
         <SectionHeader
-          subtitle="This timeline is the exact order used by the mock adapter before any reward can release."
+          subtitle="Saved qualification and reward checks determine when a reward can release."
           title="Referral rules"
         />
         <Card style={styles.cardStack}>
@@ -560,7 +583,11 @@ export function CustomerReferralOverviewScreen() {
         {overview.history.length === 0 ? (
           <EmptyState
             icon={UserPlus}
-            message="Share your referral link to start tracking milestones here."
+            message={
+              overview.sharingAvailable
+                ? 'Share your referral link to start tracking milestones here.'
+                : 'There are no saved referral rewards for this account.'
+            }
             title="No referrals yet"
           />
         ) : (
@@ -582,6 +609,29 @@ export function CustomerReferralOverviewScreen() {
             ))}
           </View>
         )}
+        {overviewQuery.isError ? (
+          <Banner
+            title="Could not refresh history"
+            message={normalizeReferralFeatureError(overviewQuery.error).message}
+            tone="error"
+          />
+        ) : null}
+        {overviewQuery.hasNextPage ? (
+          <Button
+            title={
+              overviewQuery.isFetchNextPageError
+                ? 'Retry loading more'
+                : 'Load more'
+            }
+            loading={overviewQuery.isFetchingNextPage}
+            disabled={overviewQuery.isFetching}
+            onPress={() => {
+              void overviewQuery.fetchNextPage({ cancelRefetch: false });
+            }}
+            testID="referral-load-more"
+            variant="secondary"
+          />
+        ) : null}
       </ScreenStack>
       {snackbarNotice === null ? null : <Snackbar message={snackbarNotice} />}
     </ScrollScreen>
@@ -596,11 +646,13 @@ export function ReferralDetailScreen() {
   }>();
   const referralId = readParam(params.referralId) ?? null;
   const returnTo = readParam(params.returnTo);
-  const profileQuery = useCustomerProfileQuery();
+  const connected = mobileRuntimeConfig.providerMode !== 'mock';
+  const accountId = useAuthStore((state) => state.sessionId);
+  const profileQuery = useCustomerProfileQuery(!connected);
   const uiStateQuery = useReferralUiStateQuery();
   const haptics = useHaptics();
   const ownReferralCode = useMemo(() => {
-    if (profileQuery.data === undefined) {
+    if (connected || profileQuery.data === undefined) {
       return '';
     }
 
@@ -608,10 +660,12 @@ export function ReferralDetailScreen() {
       profileQuery.data.displayName,
       profileQuery.data.id,
     );
-  }, [profileQuery.data]);
+  }, [connected, profileQuery.data]);
 
   const detailQuery = useReferralDetailQuery(
-    profileQuery.data?.id ?? mobileDataIds.customerId,
+    connected
+      ? (accountId ?? '')
+      : (profileQuery.data?.id ?? mobileDataIds.customerId),
     ownReferralCode,
     referralId,
   );
@@ -634,7 +688,11 @@ export function ReferralDetailScreen() {
     }
 
     haptics.success();
-    void referralFeatureAdapter.markRewardCelebrationSeen(detailQuery.data.id);
+    void referralFeatureAdapter
+      .markRewardCelebrationSeen(detailQuery.data.id)
+      .catch(() => {
+        setDismissedCelebrationId(detailQuery.data.id);
+      });
 
     const timeout = setTimeout(() => {
       setDismissedCelebrationId(detailQuery.data.id);
@@ -646,16 +704,20 @@ export function ReferralDetailScreen() {
   }, [celebrationVisible, detailQuery.data, haptics]);
 
   if (
-    profileQuery.isPending ||
+    (!connected && profileQuery.isPending) ||
     detailQuery.isPending ||
     uiStateQuery.isPending
   ) {
     return <ReferralSkeletonScreen title="Referral detail" />;
   }
 
-  if (profileQuery.isError || detailQuery.isError || uiStateQuery.isError) {
+  if (
+    (!connected && profileQuery.isError) ||
+    detailQuery.isError ||
+    uiStateQuery.isError
+  ) {
     const error = normalizeApiError(
-      profileQuery.isError
+      !connected && profileQuery.isError
         ? profileQuery.error
         : detailQuery.isError
           ? detailQuery.error
@@ -666,14 +728,18 @@ export function ReferralDetailScreen() {
       <ScrollScreen testID="referral-detail-error">
         <BackHeader
           onPress={() => {
-            router.replace(returnTo ?? appRoutes.customerReferrals.path);
+            replaceAppRoute(
+              router,
+              returnTo ?? appRoutes.customerReferrals.path,
+              appRoutes.customerReferrals.path,
+            );
           }}
           title="Referral detail"
         />
         <ErrorState
           message={error.message}
           onRetry={() => {
-            void profileQuery.refetch();
+            if (!connected) void profileQuery.refetch();
             void detailQuery.refetch();
             void uiStateQuery.refetch();
           }}
@@ -690,7 +756,11 @@ export function ReferralDetailScreen() {
       <ScreenStack>
         <BackHeader
           onPress={() => {
-            router.replace(returnTo ?? appRoutes.customerReferrals.path);
+            replaceAppRoute(
+              router,
+              returnTo ?? appRoutes.customerReferrals.path,
+              appRoutes.customerReferrals.path,
+            );
           }}
           title="Referral detail"
         />
@@ -752,7 +822,8 @@ export function ReferralDetailScreen() {
               <Button
                 icon={Wallet}
                 onPress={() => {
-                  router.push(
+                  pushAppRoute(
+                    router,
                     routeWithReturnTo(
                       {
                         params: {

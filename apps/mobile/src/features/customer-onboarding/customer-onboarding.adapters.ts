@@ -1,10 +1,18 @@
 import type { Language } from '@connecto/domain';
+import { mobileRuntimeConfig } from '@/config/runtime';
+import { getAuthSnapshot } from '@/store/auth.store';
+import { acceptHostAgreement, getHostAgreement } from './host-agreement.api';
+import { Platform } from 'react-native';
+import { registerNotificationDevice } from '@/features/notifications/notifications.api';
 
 import type {
   CustomerGender,
   CustomerOnboardingImageDraft,
 } from '@/store/auth.store';
-import { getNativeNotificationToken } from '@/samvad/device';
+import {
+  getDeviceFingerprint,
+  getNativeNotificationToken,
+} from '@/samvad/device';
 
 import {
   createSamvadVoiceUpload,
@@ -14,8 +22,13 @@ import {
   submitSamvadHostApplication,
   uploadSamvadKycDocument,
   uploadSamvadVoiceRecording,
+  SamvadApiError,
 } from '../auth/samvad-auth.api';
-import { withSamvadTokenRefresh } from '../auth/samvad-session.storage';
+import {
+  assertSamvadSessionVersion,
+  getSamvadSessionVersion,
+  withSamvadTokenRefresh,
+} from '../auth/samvad-session.storage';
 
 import {
   customerOnboardingLanguageOptions,
@@ -43,22 +56,23 @@ const hostKycDocumentTypeForApi: Record<string, string> = {
   passport: 'PASSPORT',
 };
 
-const saveProfile = async (input: {
+const saveProfile = (input: {
   dateOfBirthInput: string;
   displayName: string;
   gender: CustomerGender;
   profileImage: CustomerOnboardingImageDraft | null;
-}) => ({
-  dateOfBirthInput: input.dateOfBirthInput.trim(),
-  displayName: input.displayName.trim(),
-  gender: input.gender,
-  profileImage: input.profileImage,
-});
+}) =>
+  Promise.resolve({
+    dateOfBirthInput: input.dateOfBirthInput.trim(),
+    displayName: input.displayName.trim(),
+    gender: input.gender,
+    profileImage: input.profileImage,
+  });
 
-const saveLanguages = async (
+const saveLanguages = (
   primaryLanguage: Language,
   secondaryLanguage: Language | null,
-) => ({ primaryLanguage, secondaryLanguage });
+) => Promise.resolve({ primaryLanguage, secondaryLanguage });
 
 const submitHostVoiceVerification = async (input: {
   durationSeconds: number;
@@ -81,7 +95,19 @@ const submitHostVoiceVerification = async (input: {
     );
   }
 
-  const uploadTarget = await withSamvadTokenRefresh(createSamvadVoiceUpload);
+  if (mobileRuntimeConfig.providerMode === 'mock') {
+    return {
+      recordingUri: input.recordingUri,
+      status: 'verified' as const,
+      submittedAtIso: new Date().toISOString(),
+      voiceIntroDurationSeconds: input.durationSeconds,
+      voiceIntroUrl: input.recordingUri,
+    };
+  }
+
+  const uploadTarget = await withSamvadTokenRefresh((accessToken) =>
+    createSamvadVoiceUpload(accessToken, input.recordingUri),
+  );
   await uploadSamvadVoiceRecording(
     input.recordingUri,
     uploadTarget.result.uploadUrl,
@@ -105,6 +131,13 @@ const submitHostVoiceVerification = async (input: {
 };
 
 const getHostApplicationReview = async () => {
+  if (mobileRuntimeConfig.providerMode === 'mock') {
+    return {
+      rejectionReason: null,
+      reviewedAtIso: new Date().toISOString(),
+      status: 'approved' as const,
+    };
+  }
   const application = await withSamvadTokenRefresh(
     getSamvadHostApplicationStatus,
   );
@@ -128,8 +161,30 @@ const getHostApplicationReview = async () => {
 const submitHostKycDocument = async (input: {
   document: CustomerOnboardingImageDraft;
 }) => {
-  const upload = await withSamvadTokenRefresh((accessToken) =>
-    uploadSamvadKycDocument(accessToken, input.document),
+  if (mobileRuntimeConfig.providerMode === 'mock') {
+    return { submittedAtIso: new Date().toISOString() };
+  }
+  const version = getSamvadSessionVersion();
+  const userId = getAuthSnapshot().sessionId;
+  if (!userId)
+    throw validationError(
+      'Sign in again before submitting identity verification.',
+    );
+  const agreement = await getHostAgreement(userId);
+  assertSamvadSessionVersion(version);
+  if (getAuthSnapshot().sessionId !== userId)
+    throw validationError('The account changed. Please sign in again.');
+  if (!agreement.receipt)
+    throw new SamvadApiError(
+      'Review and accept the current Host Agreement before submitting your application.',
+      409,
+      null,
+      'HOST_AGREEMENT_REQUIRED',
+    );
+  const upload = await withSamvadTokenRefresh(
+    (accessToken) => uploadSamvadKycDocument(accessToken, input.document),
+    undefined,
+    version,
   );
 
   if (!upload.result.uploaded) {
@@ -141,15 +196,26 @@ const submitHostKycDocument = async (input: {
   return { submittedAtIso: new Date().toISOString() };
 };
 
-const submitHostAgreement = async (input: {
-  accepted: boolean;
-}) => {
-  if (!input.accepted) {
-    throw validationError('Accept the host agreement before continuing.');
-  }
+const submitHostAgreement: CustomerOnboardingAdapter['submitHostAgreement'] =
+  async (input) => {
+    if (!input.accepted) {
+      throw validationError('Accept the host agreement before continuing.');
+    }
 
-  return { acceptedAtIso: new Date().toISOString() };
-};
+    if (mobileRuntimeConfig.providerMode === 'mock')
+      return { acceptedAtIso: new Date().toISOString() };
+    const userId = getAuthSnapshot().sessionId;
+    if (!userId || !input.intent)
+      throw validationError(
+        'Load and review the Host Agreement before continuing.',
+      );
+    const receipt = await acceptHostAgreement(
+      userId,
+      input.intent,
+      input.signal,
+    );
+    return { acceptedAtIso: receipt.acceptedAtIso };
+  };
 
 const submitHostApplication = async (input: {
   categories: string[];
@@ -158,13 +224,15 @@ const submitHostApplication = async (input: {
   voiceIntroDurationSeconds: number;
   voiceIntroUrl: string;
 }) => {
+  if (mobileRuntimeConfig.providerMode === 'mock') {
+    return { submittedAtIso: new Date().toISOString() };
+  }
   await withSamvadTokenRefresh((accessToken) =>
     submitSamvadHostApplication(accessToken, {
       categories: input.categories,
       idType:
         hostKycDocumentTypeForApi[input.documentType] ?? input.documentType,
       languages: input.languages,
-      safetyGuidelinesAcknowledged: true,
       voiceIntroDurationSeconds: input.voiceIntroDurationSeconds,
       voiceIntroUrl: input.voiceIntroUrl,
     }),
@@ -175,10 +243,9 @@ const submitHostApplication = async (input: {
 
 export const customerOnboardingAdapter: CustomerOnboardingAdapter = {
   getHostApplicationReview,
-  listLanguages: async () => [...customerOnboardingLanguageOptions],
-  listPermissionRequirements: async () => [
-    ...customerOnboardingPermissionRequirements,
-  ],
+  listLanguages: () => Promise.resolve([...customerOnboardingLanguageOptions]),
+  listPermissionRequirements: () =>
+    Promise.resolve([...customerOnboardingPermissionRequirements]),
   requestCameraPermission:
     (): Promise<CustomerOnboardingDevicePermissionResult> =>
       requestNativeCameraPermission(),
@@ -188,21 +255,29 @@ export const customerOnboardingAdapter: CustomerOnboardingAdapter = {
   requestMicrophonePermission:
     (): Promise<CustomerOnboardingDevicePermissionResult> =>
       requestNativeMicrophonePermission(),
-  requestNotificationPermission: async (): Promise<CustomerOnboardingNotificationPermissionResult> => {
-    const result = await requestNativeNotificationPermission();
+  requestNotificationPermission:
+    async (): Promise<CustomerOnboardingNotificationPermissionResult> => {
+      const result = await requestNativeNotificationPermission();
 
-    if (result.status === 'granted') {
-      const token = await getNativeNotificationToken();
+      if (result.status === 'granted') {
+        const token = await getNativeNotificationToken();
 
-      if (token !== null) {
-        await withSamvadTokenRefresh((accessToken) =>
-          registerSamvadDeviceToken(accessToken, token),
-        );
+        if (token !== null && mobileRuntimeConfig.providerMode !== 'mock') {
+          await withSamvadTokenRefresh((accessToken) =>
+            registerSamvadDeviceToken(accessToken, token),
+          );
+          if (Platform.OS === 'android' || Platform.OS === 'ios') {
+            await registerNotificationDevice({
+              installationId: await getDeviceFingerprint(),
+              token,
+              platform: Platform.OS,
+            });
+          }
+        }
       }
-    }
 
-    return result;
-  },
+      return result;
+    },
   saveLanguages: ({ primaryLanguage, secondaryLanguage }) =>
     saveLanguages(primaryLanguage, secondaryLanguage),
   saveProfile,

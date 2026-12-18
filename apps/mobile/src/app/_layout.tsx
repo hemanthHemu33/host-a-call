@@ -1,4 +1,5 @@
 import '../../global.css';
+import { PlatformPolicyBoundary } from '@/features/platform-policy/PlatformPolicyBoundary';
 
 import { NavigationBar } from 'expo-navigation-bar';
 import { useFonts } from 'expo-font';
@@ -6,13 +7,13 @@ import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import {
-  hydrateNavigationAuth,
   lockNavigationTarget,
+  clearNavigationSession,
   releaseNavigationTarget,
   rememberSafeRoute,
   resolveNavigationDecision,
@@ -21,7 +22,6 @@ import { useRouteAnalytics } from '@/navigation/useRouteAnalytics';
 import { MotionProvider } from '@/motion/MotionProvider';
 import { MobileQueryProvider } from '@/data/QueryProvider';
 import { fontAssets } from '@/theme/fonts';
-import { loadPersistedAuthSnapshot } from '@/features/auth/auth.storage';
 import {
   isSamvadAuthEnabled,
   syncCurrentSamvadDevice,
@@ -29,6 +29,11 @@ import {
 import { useCustomerNotificationRoutingBoundary } from '@/features/customer/customer-notification-routing';
 import { runAfterInitialRender } from '@/utils/defer';
 import { AppGlassBackground } from '@/components/layout/AppGlassBackground';
+import { useVoiceCallSignaling } from '@/features/calls/voice-call.signaling';
+import { watchNotificationTokenChanges } from '@/samvad/device';
+import { useAuthStore } from '@/store/auth.store';
+import { subscribeSamvadSessionInvalidation } from '@/features/auth/samvad-session.storage';
+import { clearPersistedAuthSnapshot } from '@/features/auth/auth.storage';
 
 const routeKeyFromSegments = (segments: string[]) =>
   segments.length === 0 ? '/' : `/${segments.join('/')}`;
@@ -37,10 +42,26 @@ export default function RootLayout() {
   const router = useRouter();
   const segments = useSegments();
   const routeKey = routeKeyFromSegments(segments);
+  const signedInAccount = useAuthStore((state) => state.sessionId);
   useFonts(fontAssets);
 
   useRouteAnalytics(routeKey);
   useCustomerNotificationRoutingBoundary();
+  useVoiceCallSignaling();
+
+  useEffect(() => {
+    if (!isSamvadAuthEnabled) return;
+    return subscribeSamvadSessionInvalidation(() => {
+      const route = clearNavigationSession();
+      void clearPersistedAuthSnapshot().catch(() => undefined);
+      router.replace(route);
+    });
+  }, [router]);
+
+  useEffect(() => {
+    if (!isSamvadAuthEnabled) return;
+    return watchNotificationTokenChanges();
+  }, []);
 
   useEffect(() => {
     SplashScreen.hide();
@@ -71,25 +92,22 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const task = runAfterInitialRender(() => {
-      loadPersistedAuthSnapshot()
-        .then((snapshot) => {
-          if (active) {
-            hydrateNavigationAuth(snapshot);
-            if (snapshot.sessionId !== null && isSamvadAuthEnabled) {
-              void syncCurrentSamvadDevice().catch(() => undefined);
-            }
-          }
-        })
-        .catch(() => undefined);
-    });
+    if (signedInAccount !== null && isSamvadAuthEnabled) {
+      void syncCurrentSamvadDevice().catch(() => undefined);
+    }
+  }, [signedInAccount]);
 
+  useEffect(() => {
+    if (signedInAccount === null || !isSamvadAuthEnabled) return;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void syncCurrentSamvadDevice().catch(() => undefined);
+      }
+    });
     return () => {
-      active = false;
-      task.cancel();
+      subscription.remove();
     };
-  }, []);
+  }, [signedInAccount]);
 
   useEffect(() => {
     const decision = resolveNavigationDecision(routeKey);
@@ -128,15 +146,17 @@ export default function RootLayout() {
             <MobileQueryProvider>
               <View style={styles.foreground}>
                 <StatusBar style="dark" />
-                <Stack
-                  screenOptions={{
-                    animation: 'fade',
-                    animationDuration: 160,
-                    contentStyle: styles.transparent,
-                    freezeOnBlur: true,
-                    headerShown: false,
-                  }}
-                />
+                <PlatformPolicyBoundary route={routeKey}>
+                  <Stack
+                    screenOptions={{
+                      animation: 'fade',
+                      animationDuration: 160,
+                      contentStyle: styles.transparent,
+                      freezeOnBlur: true,
+                      headerShown: false,
+                    }}
+                  />
+                </PlatformPolicyBoundary>
               </View>
             </MobileQueryProvider>
           </View>

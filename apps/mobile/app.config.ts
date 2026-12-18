@@ -24,7 +24,24 @@ const parseMobileRuntimeConfig = (
     input.EXPO_PUBLIC_CONNECTO_API_BASE_URL?.trim() ||
     'http://10.0.2.2:4000/api/v1';
 
-  new URL(apiBaseUrl);
+  const apiUrl = new URL(apiBaseUrl);
+  if (
+    environment === 'production' &&
+    (mockMode ||
+      input.EXPO_PUBLIC_CONNECTO_DUMMY_OTP_ENABLED === 'true' ||
+      input.EXPO_PUBLIC_CONNECTO_PROVIDER !== 'production' ||
+      !input.EXPO_PUBLIC_CONNECTO_API_BASE_URL?.trim() ||
+      apiUrl.protocol !== 'https:' ||
+      apiUrl.username ||
+      apiUrl.password ||
+      apiUrl.search ||
+      apiUrl.hash ||
+      ['localhost', '127.0.0.1', '[::1]', '10.0.2.2'].includes(apiUrl.hostname))
+  ) {
+    throw new Error(
+      'Production requires an explicit HTTPS API URL, production provider, and disabled mock mode and development OTP.',
+    );
+  }
 
   return {
     apiBaseUrl,
@@ -45,21 +62,44 @@ const parseMobileRuntimeConfig = (
 };
 
 const runtimeConfig = parseMobileRuntimeConfig(process.env);
+const nativeVariant = process.env.CONNECTO_NATIVE_VARIANT ?? 'production';
+if (!['production', 'staging'].includes(nativeVariant)) {
+  throw new Error('CONNECTO_NATIVE_VARIANT must be production or staging.');
+}
+if (nativeVariant === 'staging' && runtimeConfig.environment === 'production') {
+  throw new Error(
+    'A staging native build cannot use the production environment.',
+  );
+}
+const nativeApplicationId =
+  nativeVariant === 'staging'
+    ? 'com.connecto.mobile.staging'
+    : 'com.connecto.mobile';
 const runtimeApiUrl = new URL(runtimeConfig.apiBaseUrl);
 const usesAndroidEmulatorApi =
   runtimeConfig.environment !== 'production' &&
   runtimeApiUrl.protocol === 'http:' &&
   runtimeApiUrl.hostname === '10.0.2.2';
-const androidGoogleServicesFile = './google-services.json';
-const iosGoogleServicesFile = './GoogleService-Info.plist';
+const androidGoogleServicesFile =
+  nativeVariant === 'staging'
+    ? './google-services.staging.json'
+    : './google-services.json';
+const iosGoogleServicesFile =
+  nativeVariant === 'staging'
+    ? './GoogleService-Info.staging.plist'
+    : './GoogleService-Info.plist';
 const hasAndroidGoogleServices = existsSync(
   join(__dirname, androidGoogleServicesFile),
 );
 const hasIosGoogleServices = existsSync(join(__dirname, iosGoogleServicesFile));
 
-if (!runtimeConfig.mockMode && !hasAndroidGoogleServices) {
+if (
+  !runtimeConfig.mockMode &&
+  !hasAndroidGoogleServices &&
+  !hasIosGoogleServices
+) {
   throw new Error(
-    'Samvad phone authentication requires apps/mobile/google-services.json from the configured Firebase project.',
+    `Samvad phone authentication requires apps/mobile/${androidGoogleServicesFile.slice(2)} for Android or apps/mobile/${iosGoogleServicesFile.slice(2)} for iOS from the configured Firebase project.`,
   );
 }
 
@@ -68,14 +108,15 @@ const firebasePlugins =
     ? [
         '@react-native-firebase/app',
         '@react-native-firebase/auth',
+        '@react-native-firebase/messaging',
         './plugins/with-compatible-firebase-android-bom',
       ]
     : [];
 
 const config: ExpoConfig = {
-  name: 'Connecto',
+  name: nativeVariant === 'staging' ? 'Connecto Staging' : 'Connecto',
   slug: 'connecto',
-  scheme: 'connecto',
+  scheme: nativeVariant === 'staging' ? 'connecto-staging' : 'connecto',
   version: '0.1.0',
   orientation: 'portrait',
   userInterfaceStyle: 'light',
@@ -97,9 +138,11 @@ const config: ExpoConfig = {
       },
     ],
     './plugins/with-phone-number-hint',
-    ...(usesAndroidEmulatorApi
-      ? ['./plugins/with-local-api-network-security']
-      : []),
+    './plugins/with-android-signing-safeguard',
+    [
+      './plugins/with-local-api-network-security',
+      { enabled: usesAndroidEmulatorApi },
+    ],
     ...firebasePlugins,
     [
       './plugins/with-mock-firebase-autolinking',
@@ -152,7 +195,10 @@ const config: ExpoConfig = {
   ],
   ios: {
     associatedDomains: [`applinks:${runtimeConfig.deepLinkHost}`],
-    bundleIdentifier: 'com.connecto.mobile',
+    bundleIdentifier: nativeApplicationId,
+    infoPlist: {
+      LSApplicationQueriesSchemes: ['tez', 'phonepe', 'paytmmp'],
+    },
     ...(hasIosGoogleServices
       ? { googleServicesFile: iosGoogleServicesFile }
       : {}),
@@ -171,7 +217,7 @@ const config: ExpoConfig = {
         ],
       },
     ],
-    package: 'com.connecto.mobile',
+    package: nativeApplicationId,
     ...(hasAndroidGoogleServices
       ? { googleServicesFile: androidGoogleServicesFile }
       : {}),

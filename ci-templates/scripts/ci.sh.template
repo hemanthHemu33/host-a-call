@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Copy this file to scripts/ci.sh and replace the examples with commands
+# that are valid for THIS repository. Keep this script fail-fast.
+
+# Always useful for a checked-out Git repository:
+git diff --check
+
+# Examples only — uncomment/adapt based on detected project manifests:
+# npm ci
+# npm run lint
+# npm run typecheck
+# npm test -- --run
+# npm run build
+# uv sync --locked --all-groups
+# uv run ruff check .
+# uv run mypy .
+# uv run pytest
+# ./mvnw -B verify
+# dotnet test --configuration Release
+# go test ./...
+
+# Fail closed until the actual project commands have been configured.
+echo "Configure scripts/ci.sh with the repository's actual install, lint, type, test, and build commands." >&2
+exit 2

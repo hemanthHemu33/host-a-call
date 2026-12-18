@@ -1,15 +1,9 @@
-import nextPlugin from '@next/eslint-plugin-next';
 import boundaries from 'eslint-plugin-boundaries';
 import importX from 'eslint-plugin-import-x';
 import reactHooks from 'eslint-plugin-react-hooks';
 import testingLibrary from 'eslint-plugin-testing-library';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
-
-const nextRecommendedRules = {
-  ...nextPlugin.configs.recommended.rules,
-  ...nextPlugin.configs['core-web-vitals'].rules,
-};
 
 export default [
   {
@@ -109,13 +103,6 @@ export default [
         ...globals.browser,
         ...globals.node,
       },
-    },
-    plugins: {
-      '@next/next': nextPlugin,
-    },
-    rules: {
-      ...nextRecommendedRules,
-      '@next/next/no-html-link-for-pages': 'off',
     },
   },
   {

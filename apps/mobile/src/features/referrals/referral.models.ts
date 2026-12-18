@@ -1,7 +1,7 @@
 import { moneySchema, type Money } from '@connecto/domain';
 import { z } from 'zod';
 
-export const referralHistoryStatusSchema = z.enum([
+const referralHistoryStatusSchema = z.enum([
   'pending',
   'qualified',
   'rewarded',
@@ -10,21 +10,18 @@ export const referralHistoryStatusSchema = z.enum([
 ]);
 export type ReferralHistoryStatus = z.infer<typeof referralHistoryStatusSchema>;
 
-export const referralPerspectiveSchema = z.enum(['new-customer', 'referrer']);
+const referralPerspectiveSchema = z.enum(['new-customer', 'referrer']);
 export type ReferralPerspective = z.infer<typeof referralPerspectiveSchema>;
 
-export const referralTimelineStepKeySchema = z.enum([
+const referralTimelineStepKeySchema = z.enum([
   'joined',
   'minimum-add-money-met',
   'first-paid-call-completed',
   'verification',
   'reward-released',
 ]);
-export type ReferralTimelineStepKey = z.infer<
-  typeof referralTimelineStepKeySchema
->;
 
-export const referralTimelineStepStateSchema = z.enum([
+const referralTimelineStepStateSchema = z.enum([
   'complete',
   'current',
   'pending',
@@ -36,14 +33,13 @@ export type ReferralTimelineStepState = z.infer<
   typeof referralTimelineStepStateSchema
 >;
 
-export const referralTimelineStepSchema = z.object({
+const referralTimelineStepSchema = z.object({
   completedAtIso: z.iso.datetime().nullable().default(null),
   helperText: z.string().min(1),
   key: referralTimelineStepKeySchema,
   label: z.string().min(1),
   state: referralTimelineStepStateSchema,
 });
-export type ReferralTimelineStep = z.infer<typeof referralTimelineStepSchema>;
 
 export const referralHistoryRecordSchema = z.object({
   antiAbuseMessage: z.string().min(1).nullable().default(null),
@@ -63,24 +59,29 @@ export const referralHistoryRecordSchema = z.object({
 });
 export type ReferralHistoryRecord = z.infer<typeof referralHistoryRecordSchema>;
 
-export const referralRuleSchema = z.object({
+const referralRuleSchema = z.object({
   body: z.string().min(1),
   id: z.string().min(1),
   title: z.string().min(1),
 });
-export type ReferralRule = z.infer<typeof referralRuleSchema>;
 
 export const referralOverviewSchema = z.object({
   appliedReferralCode: z.string().min(1).nullable().default(null),
   history: referralHistoryRecordSchema.array(),
+  joinedReward: referralHistoryRecordSchema.nullable().default(null),
+  nextCursor: z.string().nullable().default(null),
+  programAvailable: z.boolean().default(true),
+  sharingAvailable: z.boolean().default(true),
   ownReferralCode: z.string().min(1),
-  shareLink: z.string().min(1),
-  shareMessage: z.string().min(1),
+  shareLink: z.string().min(1).nullable(),
+  shareMessage: z.string().min(1).nullable(),
   rules: referralRuleSchema.array().min(1),
-  rewardAmounts: z.object({
-    newCustomer: moneySchema,
-    referrer: moneySchema,
-  }),
+  rewardAmounts: z
+    .object({
+      newCustomer: moneySchema,
+      referrer: moneySchema,
+    })
+    .nullable(),
 });
 export type ReferralOverview = z.infer<typeof referralOverviewSchema>;
 
@@ -112,9 +113,6 @@ export const buildOwnReferralCode = (
 
   return `${normalizedName || 'CONNECT'}${suffix}`;
 };
-
-export const buildReferralInviteMessage = (code: string) =>
-  `Join me on Connecto with my referral code ${code}. Rewards unlock only after your first qualified add-money, paid call, and verification.`;
 
 export const formatReferralCurrency = (money: Money) =>
   new Intl.NumberFormat('en-IN', {

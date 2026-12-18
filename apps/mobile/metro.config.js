@@ -1,8 +1,19 @@
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { getDefaultConfig } = require('expo/metro-config');
 const { withNativeWind } = require('nativewind/metro');
 
 const config = getDefaultConfig(__dirname);
+
+// Explicit build profiles must not reuse bundles with another public environment.
+const publicEnvironment = Object.keys(process.env)
+  .filter((name) => name.startsWith('EXPO_PUBLIC_'))
+  .sort()
+  .map((name) => [name, process.env[name]]);
+const profileHash = createHash('sha256')
+  .update(JSON.stringify(publicEnvironment))
+  .digest('hex');
+config.cacheVersion = `${config.cacheVersion ?? '1.0'}:${profileHash}`;
 
 if (process.env.CONNECTO_METRO_FILE_CACHE === '0') {
   config.cacheStores = [];

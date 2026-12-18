@@ -1,17 +1,20 @@
-import { z } from 'zod';
 import * as Notifications from 'expo-notifications';
+import {
+  getInitialNotification,
+  getMessaging,
+  onMessage,
+  onNotificationOpenedApp,
+} from '@react-native-firebase/messaging';
 
 import type { NotificationResponse } from 'expo-notifications';
+import { mobileRuntimeConfig } from '@/config/runtime';
+import { notificationDeepLinkFromPayload } from './notification-deep-link';
 
 type NotificationScheduleInput = {
   body: string;
   deepLink: string;
   title: string;
 };
-
-const notificationResponsePayloadSchema = z.object({
-  deepLink: z.string().min(1),
-});
 
 let handlerInstalled = false;
 
@@ -35,21 +38,30 @@ const ensureNotificationHandler = () => {
 };
 
 const extractDeepLink = (response: NotificationResponse | null | undefined) => {
-  const payload = notificationResponsePayloadSchema.safeParse(
+  return notificationDeepLinkFromPayload(
     response?.notification.request.content.data,
   );
-
-  return payload.success ? payload.data.deepLink : null;
 };
 
 export const customerNotificationNativeBridge = {
-  getInitialDeepLink() {
+  async getInitialDeepLink() {
+    if (mobileRuntimeConfig.providerMode !== 'mock') {
+      try {
+        const message = await getInitialNotification(getMessaging());
+        const deepLink = notificationDeepLinkFromPayload(message?.data);
+        if (deepLink) return deepLink;
+      } catch {
+        // A local notification response can still supply the destination.
+      }
+    }
     try {
-      return Promise.resolve(
-        extractDeepLink(Notifications.getLastNotificationResponse()),
+      const deepLink = extractDeepLink(
+        Notifications.getLastNotificationResponse(),
       );
+      if (deepLink) Notifications.clearLastNotificationResponse();
+      return deepLink;
     } catch {
-      return Promise.resolve(null);
+      return null;
     }
   },
   scheduleLocalNotification: async (input: NotificationScheduleInput) => {
@@ -81,6 +93,7 @@ export const customerNotificationNativeBridge = {
     }
   },
   subscribeToDeepLinks(listener: (deepLink: string) => void) {
+    let unsubscribeRemote: () => void = () => undefined;
     try {
       ensureNotificationHandler();
       const subscription =
@@ -92,9 +105,35 @@ export const customerNotificationNativeBridge = {
           }
         });
 
+      if (mobileRuntimeConfig.providerMode !== 'mock') {
+        try {
+          unsubscribeRemote = onNotificationOpenedApp(
+            getMessaging(),
+            (message) => {
+              const deepLink = notificationDeepLinkFromPayload(message.data);
+              if (deepLink) listener(deepLink);
+            },
+          );
+        } catch {
+          // Expo's local notification listener remains available.
+        }
+      }
+
       return () => {
         subscription.remove();
+        unsubscribeRemote();
       };
+    } catch {
+      return () => undefined;
+    }
+  },
+  subscribeToForegroundNotifications(listener: (deepLink: string) => void) {
+    if (mobileRuntimeConfig.providerMode === 'mock') return () => undefined;
+    try {
+      return onMessage(getMessaging(), (message) => {
+        const deepLink = notificationDeepLinkFromPayload(message.data);
+        if (deepLink) listener(deepLink);
+      });
     } catch {
       return () => undefined;
     }

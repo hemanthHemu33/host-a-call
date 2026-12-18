@@ -1,3 +1,3 @@
-import { CallSummaryScreen } from '@/features/calls/CallScreens';
+import { LiveCallSummaryScreen } from '@/features/calls/LiveVoiceScreens';
 
-export default CallSummaryScreen;
+export default LiveCallSummaryScreen;

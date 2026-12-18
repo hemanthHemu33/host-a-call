@@ -13,10 +13,11 @@ const packageRegistration = 'add(PhoneNumberHintPackage())';
 module.exports = function withPhoneNumberHint(expoConfig) {
   let config = withAppBuildGradle(expoConfig, (androidConfig) => {
     if (!androidConfig.modResults.contents.includes(dependency)) {
-      androidConfig.modResults.contents = androidConfig.modResults.contents.replace(
-        'implementation("com.facebook.react:react-android")',
-        `implementation("com.facebook.react:react-android")\n    ${dependency}`,
-      );
+      androidConfig.modResults.contents =
+        androidConfig.modResults.contents.replace(
+          'implementation("com.facebook.react:react-android")',
+          `implementation("com.facebook.react:react-android")\n    ${dependency}`,
+        );
     }
 
     return androidConfig;
@@ -24,10 +25,11 @@ module.exports = function withPhoneNumberHint(expoConfig) {
 
   config = withMainApplication(config, (androidConfig) => {
     if (!androidConfig.modResults.contents.includes(packageRegistration)) {
-      androidConfig.modResults.contents = androidConfig.modResults.contents.replace(
-        '// add(MyReactNativePackage())',
-        packageRegistration,
-      );
+      androidConfig.modResults.contents =
+        androidConfig.modResults.contents.replace(
+          '// add(MyReactNativePackage())',
+          packageRegistration,
+        );
     }
 
     return androidConfig;
@@ -36,7 +38,8 @@ module.exports = function withPhoneNumberHint(expoConfig) {
   return withDangerousMod(config, [
     'android',
     async (androidConfig) => {
-      const packageName = androidConfig.android?.package ?? 'com.connecto.mobile';
+      const packageName =
+        androidConfig.android?.package ?? 'com.connecto.mobile';
       const javaDirectory = join(
         androidConfig.modRequest.platformProjectRoot,
         'app',
@@ -53,7 +56,10 @@ module.exports = function withPhoneNumberHint(expoConfig) {
       ]) {
         const destination = join(javaDirectory, fileName);
         mkdirSync(dirname(destination), { recursive: true });
-        copyFileSync(join(__dirname, 'phone-number-hint', fileName), destination);
+        copyFileSync(
+          join(__dirname, 'phone-number-hint', fileName),
+          destination,
+        );
       }
 
       return androidConfig;

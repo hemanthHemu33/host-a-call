@@ -1,0 +1,34 @@
+# Approved product decisions — 2026-12-05
+
+These decisions come from the user's consolidated answers. Approval of behavior
+does not mean implementation, acceptance or deployment is complete. Preserve the
+existing mobile/Admin design, financial safeguards and earlier approved policies.
+
+| Module     | Approved behavior                                                                                                                                                                                                                                                                                                        | Delivery status                                                                                 |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| M07        | Maintenance lets existing calls finish; blocks new calls/video upgrades, recharges, withdrawals and onboarding/profile submissions. Security, callbacks, settlement, recovery and Admin access remain available.                                                                                                         | Implemented; local verification recorded in development ledger                                  |
+| M11        | Stack eligible bonuses within the existing 60% payout cap. Prorate by eligible connected usage. An overnight UTC window belongs to its starting weekday.                                                                                                                                                                 | Implemented locally; release acceptance pending                                                 |
+| M11 mobile | Dashboard earnings include earned bonuses. Tapping the amount opens the existing earnings page with call, bonus and referral breakdowns. Completed calls show total earnings including the confirmed bonus, with a highlighted bonus and a brief celebration using existing colors/styles and respecting reduced motion. | Implemented and component-tested; native acceptance pending                                     |
+| M15        | Voice-first calling with accepted video upgrades; direct-video invitations are outside this launch scope.                                                                                                                                                                                                                | Existing flow retained; acceptance pending                                                      |
+| M05        | Backend staff management only. Prevent self-deactivation/self-demotion and removal of the last active Super Admin. Use expiring activation/reset email links through SendGrid so staff choose passwords.                                                                                                                 | Implemented and locally tested; provider configuration/delivery acceptance pending              |
+| M04        | Permit audited legacy-document attestation where review identities/dates are consistent, preserving the original 30-day deadline.                                                                                                                                                                                        | Implemented and locally tested; browser checked with synthetic data; release acceptance pending |
+| M17        | Display media removal status and safe retry inside the existing Admin Safety table.                                                                                                                                                                                                                                      | Implemented and locally tested; browser checked with synthetic data; release acceptance pending |
+| M19        | Operations/Super Admins may acknowledge and explicitly retry eligible failed pushes, accepting possible duplicates and preserving recipient, consent, approval, limits and expiry. Add controls in existing notification details.                                                                                        | Implemented and locally tested; browser checked with synthetic data; release acceptance pending |
+| M20        | Rejected unpaid rewards remain held, with budget reserved and referral slots counted. Recover attributable unspent promotional credit after invalidation; send spent credit for Admin review without automatic cash debt or Host deductions.                                                                             | Implemented; local verification recorded in development ledger                                  |
+| M21        | Dashboard statistics may use a snapshot at most 60 seconds old with its update time visible. Wallet, billing and payout operations remain live.                                                                                                                                                                          | Implemented and locally tested; browser checked with synthetic data; release acceptance pending |
+| M06        | Legal policies and other documents have not been created.                                                                                                                                                                                                                                                                | Explicitly deferred; do not fabricate approved copy                                             |
+
+The user subsequently approved the recommended retention, reporting and
+configuration answers R1-R4/P1-P4/C1-C16. Their implementation and remaining
+activation requirements are recorded in
+[the operating implementation ledger](approved-operating-decisions-implementation.md).
+Remaining factual inputs include verified SendGrid configuration, historical
+evidence, referral dates/domain, store links and minimum builds, live provider
+acceptance, infrastructure and alert owners, budget and measured capacity/restore
+results. The subsequent end-to-end development goal authorizes the scoped native identity
+dependency and compatible security remediation; unrelated upgrades remain excluded. No production access,
+data deletion, Git publication or deployment is authorized by these decisions.
+
+Earlier approvals remain: 24-hour unlinked voice retention, existing account
+closure/refund rules, Caller referral budget of INR 250, 100 referrals per
+referrer, and Host referrals disabled with the approved INR 100 budget.

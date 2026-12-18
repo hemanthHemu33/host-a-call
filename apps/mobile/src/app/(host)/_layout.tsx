@@ -193,13 +193,24 @@ export default function HostLayout() {
         }}
       />
       <Tabs.Screen name="earnings" options={{ href: null }} />
+      <Tabs.Screen name="earnings-activity" options={{ href: null }} />
       <Tabs.Screen name="calls" options={{ href: null }} />
+      <Tabs.Screen name="calls/[callId]" options={{ href: null }} />
       <Tabs.Screen name="leaderboard" options={{ href: null }} />
+      <Tabs.Screen name="rank-details" options={{ href: null }} />
+      <Tabs.Screen name="rank-events/[eventId]" options={{ href: null }} />
       <Tabs.Screen name="profile-edit" options={{ href: null }} />
       <Tabs.Screen name="bank-account-add" options={{ href: null }} />
       <Tabs.Screen name="referrals" options={{ href: null }} />
       <Tabs.Screen name="settings" options={{ href: null }} />
+      <Tabs.Screen name="device-sessions" options={{ href: null }} />
+      <Tabs.Screen name="delete-account" options={{ href: null }} />
+      <Tabs.Screen name="support" options={{ href: null }} />
+      <Tabs.Screen name="support-ticket/[ticketId]" options={{ href: null }} />
+      <Tabs.Screen name="notifications" options={{ href: null }} />
+      <Tabs.Screen name="notification-preferences" options={{ href: null }} />
       <Tabs.Screen name="withdrawal" options={{ href: null }} />
+      <Tabs.Screen name="withdrawals/[payoutId]" options={{ href: null }} />
     </Tabs>
   );
 }

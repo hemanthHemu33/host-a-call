@@ -1,0 +1,167 @@
+{
+  "version": "2026-12-05-v1",
+  "timezone": "Asia/Kolkata",
+  "hosting": {
+    "provider": "AWS",
+    "primaryRegion": "ap-south-1",
+    "recoveryRegion": "ap-south-2",
+    "secretSource": "Doppler",
+    "monthlyBudgetInr": null,
+    "budgetAlertPercentages": [50, 80, 100]
+  },
+  "database": {
+    "provider": "MongoDB Atlas",
+    "replicaSet": true,
+    "continuousBackup": true,
+    "backupDays": 35,
+    "secondaryRegionCopy": true,
+    "version": null
+  },
+  "redis": {
+    "provider": "ElastiCache",
+    "tls": true,
+    "multiAz": true,
+    "automaticFailover": true,
+    "version": null
+  },
+  "retention": {
+    "completedMetadataHotDays": 90,
+    "receiptYears": 1,
+    "consentAfterLastRelianceYears": 1,
+    "holdReviewDays": 30,
+    "logSearchableDays": 30,
+    "logRetentionYears": 1,
+    "temporaryExportDays": 30,
+    "automaticDisposalEnabled": false,
+    "legalScheduleValidated": false
+  },
+  "reporting": {
+    "dashboardMaxAgeSeconds": 60,
+    "reportMaxAgeSeconds": 300,
+    "dailySummaryTime": "09:00",
+    "timezone": "Asia/Kolkata",
+    "delivery": "admin",
+    "exports": ["csv"]
+  },
+  "capacity": {
+    "horizonDays": 90,
+    "registeredUsers": 10000,
+    "dailyActiveUsers": 1000,
+    "concurrentCalls": 100,
+    "concurrentVideoCalls": 25,
+    "testPeakMultiplier": 2,
+    "verified": false
+  },
+  "recovery": {
+    "maximumDataLossMinutes": 5,
+    "restoreWithinMinutes": 60,
+    "restoreCheckEveryDays": 30,
+    "fullExerciseEveryDays": 90,
+    "verified": false,
+    "financialReconciliationBeforeResume": true
+  },
+  "ownership": {
+    "infrastructure": null,
+    "infrastructureBackup": null,
+    "finance": null,
+    "financeBackup": null,
+    "safety": null,
+    "safetyBackup": null,
+    "dns": null,
+    "release": null,
+    "backupRestore": null,
+    "criticalAcknowledgementMinutes": 15,
+    "dnsBackup": null
+  },
+  "referrals": {
+    "hostEnabled": false,
+    "callerPilotDays": 30,
+    "callerStartAt": null,
+    "callerEndAt": null,
+    "campaignVersion": null,
+    "existingFinancialRulesUnchanged": true
+  },
+  "mobile": {
+    "platforms": ["android", "ios"],
+    "productionApplicationId": "com.connecto.mobile",
+    "stagingApplicationId": "com.connecto.mobile.staging",
+    "androidMinimumVersion": null,
+    "androidMinimumBuild": null,
+    "androidStoreUrl": null,
+    "androidBlockedBuilds": [],
+    "iosMinimumVersion": null,
+    "iosMinimumBuild": null,
+    "iosStoreUrl": null,
+    "iosBlockedBuilds": [],
+    "nativeAcceptanceVerified": false,
+    "companyOwnedStoreAccountsVerified": false
+  },
+  "environments": {
+    "staging": {
+      "apiUrl": null,
+      "adminUrl": null,
+      "referralOrigin": null,
+      "apiReplicas": 1,
+      "workerReplicas": 1,
+      "syntheticDataOnly": true,
+      "maintenance": false,
+      "videoUpgrades": true,
+      "callerReferrals": false,
+      "analytics": false,
+      "firebaseProjectId": null,
+      "agoraProjectId": null,
+      "mediaBucket": null,
+      "kycBucket": null,
+      "archiveBucket": null,
+      "senderEmail": null,
+      "sendGridRegion": "global",
+      "providerAcceptanceVerified": false,
+      "databaseProvisioned": false,
+      "redisProvisioned": false,
+      "secretInjectionVerified": false,
+      "operatingIndexesProvisioned": false
+    },
+    "production": {
+      "apiUrl": null,
+      "adminUrl": null,
+      "referralOrigin": null,
+      "apiReplicas": 2,
+      "workerReplicas": 2,
+      "availabilityZones": 2,
+      "maintenance": true,
+      "videoUpgrades": false,
+      "callerReferrals": false,
+      "analytics": false,
+      "firebaseProjectId": null,
+      "agoraProjectId": null,
+      "mediaBucket": null,
+      "kycBucket": null,
+      "archiveBucket": null,
+      "senderEmail": null,
+      "sendGridRegion": "global",
+      "providerAcceptanceVerified": false,
+      "databaseProvisioned": false,
+      "redisProvisioned": false,
+      "secretInjectionVerified": false,
+      "alertsDeliveryVerified": false,
+      "historicalDataReviewed": false,
+      "releaseApproved": false,
+      "operatingIndexesProvisioned": false
+    }
+  },
+  "providerReadiness": {
+    "firebaseAuth": "unverified",
+    "fcmApns": "unverified",
+    "agora": "unverified",
+    "razorpayPayments": "unverified",
+    "razorpayPayouts": "unverified",
+    "digilocker": "unverified",
+    "cloudflareR2": "unverified",
+    "sendGrid": "unverified"
+  },
+  "quotas": {
+    "acceptanceVerified": false,
+    "authority": "Lower of tested capacity and provider-approved account limits; existing code limits remain unchanged",
+    "increaseAllowed": false
+  }
+}

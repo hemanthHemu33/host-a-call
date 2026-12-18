@@ -13,13 +13,13 @@ describe('mobile runtime dummy OTP', () => {
     expect(config.dummyOtp).toEqual({ code: '123456', enabled: true });
   });
 
-  it('always disables the bypass in production', () => {
-    const config = parseMobileRuntimeConfig({
-      EXPO_PUBLIC_CONNECTO_DUMMY_OTP_CODE: '123456',
-      EXPO_PUBLIC_CONNECTO_DUMMY_OTP_ENABLED: 'true',
-      EXPO_PUBLIC_CONNECTO_ENV: 'production',
-    });
-
-    expect(config.dummyOtp.enabled).toBe(false);
+  it('rejects a production build with development OTP enabled', () => {
+    expect(() =>
+      parseMobileRuntimeConfig({
+        EXPO_PUBLIC_CONNECTO_DUMMY_OTP_CODE: '123456',
+        EXPO_PUBLIC_CONNECTO_DUMMY_OTP_ENABLED: 'true',
+        EXPO_PUBLIC_CONNECTO_ENV: 'production',
+      }),
+    ).toThrow('Production requires');
   });
 });

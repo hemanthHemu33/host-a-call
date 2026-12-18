@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Animated,
   Easing,
@@ -17,7 +18,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Gift, ShieldAlert, Sparkles } from 'lucide-react-native';
 import * as Linking from 'expo-linking';
 
@@ -40,17 +41,25 @@ import {
   resolveDefaultRoute,
 } from '@/navigation/navigation-store';
 import { appRoutes } from '@/navigation/routes';
+import { replaceAppRoute } from '@/navigation/typed-navigation';
 import { useHaptics, useReducedMotionEnabled } from '@/motion/MotionProvider';
-import { getAuthSnapshot } from '@/store/auth.store';
+import {
+  getAuthSnapshot,
+  initialAuthStore,
+  updateCustomerOnboardingDraft,
+  type AuthStoreSnapshot,
+} from '@/store/auth.store';
 
 import {
   buildPhoneNumberFromDraft,
   customerAuthAdapter,
+  restoreSamvadAuthSession,
 } from './auth.adapters';
 import { useAuthFlowStore } from './auth-flow.store';
 import {
   getNextInvalidAttemptCount,
   getOtpErrorMessage,
+  getOtpRetryAfterSeconds,
   getOtpResendRemainingSeconds,
   normalizePhoneDigits,
   otpMaxInvalidAttempts,
@@ -62,11 +71,52 @@ import {
   persistAuthSnapshot,
 } from './auth.storage';
 import { requestGooglePhoneNumberHint } from './phone-number-hint';
-import { saveSamvadTokens } from './samvad-session.storage';
+import { assertOtpRequestActive } from './otp-request';
+import { SamvadApiError } from './samvad-auth.api';
+import {
+  policyEnabled,
+  usePlatformPolicy,
+} from '@/features/platform-policy/platform-policy.state';
+import {
+  getSignInLegalManifest,
+  signInLegalConsent,
+} from '@/features/legal/legal-documents.api';
+import {
+  getSamvadSessionVersion,
+  saveSamvadTokens,
+  assertSamvadSessionVersion,
+  clearSamvadTokens,
+} from './samvad-session.storage';
 
 const authRuntimeConfig = parseAuthRuntimeConfig(process.env);
 const loginHeroWidth = 320;
 const readCurrentTimeMs = () => Date.now();
+const useOtpAttempt = () => {
+  const active = useRef<AbortController | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      setSubmitting(false);
+      return () => {
+        active.current?.abort();
+        active.current = null;
+      };
+    }, []),
+  );
+  const begin = () => {
+    if (active.current !== null) return null;
+    const controller = new AbortController();
+    active.current = controller;
+    setSubmitting(true);
+    return controller;
+  };
+  const finish = (controller: AbortController) => {
+    if (active.current !== controller) return;
+    active.current = null;
+    setSubmitting(false);
+  };
+  return { begin, finish, submitting };
+};
 const formatGooglePhoneHintError = (message: string) =>
   /no phone number|28438/i.test(message)
     ? 'No Google phone number is available on this device. Enter your number manually.'
@@ -103,11 +153,6 @@ const authCopy = {
     title: '18+ required',
   },
 } as const;
-
-const routeFromSnapshot = (snapshot: ReturnType<typeof getAuthSnapshot>) => {
-  hydrateNavigationAuth(snapshot);
-  return resolveDefaultRoute(snapshot);
-};
 
 const useEntranceAnimation = () => {
   const reducedMotionEnabled = useReducedMotionEnabled();
@@ -404,21 +449,42 @@ const AuthScaffold = ({
 
 export function BootstrapScreen() {
   const router = useRouter();
+  const activeBootstrap = useRef<AbortController | null>(null);
   const [state, setState] = useState<
     { kind: 'error'; message: string } | { kind: 'loading' } | { kind: 'ready' }
   >({ kind: 'loading' });
 
   const performBootstrap = useCallback(() => {
-    loadPersistedAuthSnapshot()
-      .then((snapshot) => {
-        const route = authRuntimeConfig.mandatoryUpdateRequired
-          ? '/mandatory-update'
-          : routeFromSnapshot(snapshot);
+    activeBootstrap.current?.abort();
+    const controller = new AbortController();
+    activeBootstrap.current = controller;
+    loadPersistedAuthSnapshot(false)
+      .then(async (snapshot) => {
+        assertOtpRequestActive(controller.signal);
+        const version = getSamvadSessionVersion();
+        const restored =
+          mobileRuntimeConfig.providerMode === 'mock'
+            ? snapshot
+            : await restoreSamvadAuthSession(snapshot, controller.signal);
+        assertOtpRequestActive(controller.signal);
+        if (restored !== null) assertSamvadSessionVersion(version);
+        const nextSnapshot = restored ?? initialAuthStore;
+        if (mobileRuntimeConfig.providerMode !== 'mock') {
+          await persistAuthSnapshot(nextSnapshot, controller.signal);
+        }
+        assertOtpRequestActive(controller.signal);
+        const navigation = hydrateNavigationAuth(nextSnapshot);
+        const route =
+          mobileRuntimeConfig.providerMode === 'mock' &&
+          authRuntimeConfig.mandatoryUpdateRequired
+            ? '/mandatory-update'
+            : navigation.lastSafeRoute;
 
         setState({ kind: 'ready' });
         router.replace(route);
       })
       .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
         const normalized = normalizeApiError(error);
         setState({ kind: 'error', message: normalized.message });
       });
@@ -426,14 +492,17 @@ export function BootstrapScreen() {
 
   const runBootstrap = () => {
     setState({ kind: 'loading' });
-    queueMicrotask(() => {
-      performBootstrap();
-    });
+    performBootstrap();
   };
 
-  useEffect(() => {
-    performBootstrap();
-  }, [performBootstrap]);
+  useFocusEffect(
+    useCallback(() => {
+      performBootstrap();
+      return () => {
+        activeBootstrap.current?.abort();
+      };
+    }, [performBootstrap]),
+  );
 
   return (
     <Screen contentStyle={styles.centeredScreen}>
@@ -455,15 +524,26 @@ export function BootstrapScreen() {
 }
 
 export function MandatoryUpdateScreen() {
+  const policy = usePlatformPolicy();
+  const router = useRouter();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const updateDestination =
-    Platform.OS === 'android'
+  const updateDestination = policyEnabled
+    ? policy.policy?.update.url || null
+    : Platform.OS === 'android'
       ? mobileRuntimeConfig.androidUpdateUrl
       : Platform.OS === 'ios'
         ? mobileRuntimeConfig.iosUpdateUrl
         : (mobileRuntimeConfig.androidUpdateUrl ??
           mobileRuntimeConfig.iosUpdateUrl);
+  useEffect(() => {
+    if (
+      policyEnabled &&
+      policy.phase === 'ready' &&
+      !policy.policy?.update.required
+    )
+      router.replace('/bootstrap');
+  }, [policy.phase, policy.policy?.update.required, router]);
 
   const openUpdateDestination = async () => {
     if (updateDestination === null) {
@@ -488,13 +568,12 @@ export function MandatoryUpdateScreen() {
       <Card style={styles.statusCard}>
         <Text style={styles.statusTitle}>Update required</Text>
         <Text style={styles.statusBody}>
-          Install the latest approved build before continuing. This screen uses
-          the platform-specific destination configured in runtime env.
+          Install the latest version to continue.
         </Text>
         {updateDestination === null ? (
           <Banner
-            message={`No update destination is configured for ${Platform.OS}. Add the store URL to the mobile runtime env before forcing a mandatory update.`}
-            title="Update destination missing"
+            message="The app store link is currently unavailable. Please try again later."
+            title="Update unavailable"
             tone="warning"
           />
         ) : null}
@@ -570,20 +649,61 @@ export function BlockedAccountScreen() {
 
 export function LoginScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const {
     country,
     nationalNumber,
     referralCode,
     setNationalNumber,
     setReferralValidation,
+    legalConsentNotice,
   } = useAuthFlowStore();
-  const [submitting, setSubmitting] = useState(false);
+  const { begin, finish, submitting } = useOtpAttempt();
   const [error, setError] = useState<string | null>(null);
   const [shakeKey, setShakeKey] = useState(0);
   const [activeHeroIndex, setActiveHeroIndex] = useState(0);
   const keyboardVisible = useKeyboardVisible();
+  const legal = useQuery({
+    queryKey: ['legal-sign-in'],
+    queryFn: ({ signal }) => getSignInLegalManifest(signal),
+    enabled: mobileRuntimeConfig.providerMode !== 'mock',
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+  });
+  const legalRequired = mobileRuntimeConfig.providerMode !== 'mock';
+  const reloadLegal = legal.refetch;
+  const legalReady =
+    !legalRequired ||
+    (!legal.isPending &&
+      !legal.isFetching &&
+      !legal.isError &&
+      legal.data !== undefined);
+  const loginError =
+    error ??
+    (legal.isError
+      ? 'Terms and Privacy Policy could not be loaded. Tap Get OTP to retry.'
+      : legalConsentNotice);
+  useFocusEffect(
+    useCallback(() => {
+      if (legalRequired) void reloadLegal({ cancelRefetch: false });
+      return () => {
+        void queryClient.cancelQueries({
+          queryKey: ['legal-sign-in'],
+          exact: true,
+        });
+      };
+    }, [reloadLegal, legalRequired, queryClient]),
+  );
   const [phoneFocused, setPhoneFocused] = useState(false);
-  const [phoneHintLoading, setPhoneHintLoading] = useState(false);
+  const [usingPhoneHint, setUsingPhoneHint] = useState(false);
+  const phoneHintLoading = usingPhoneHint && submitting;
+  const [sendRetry, setSendRetry] = useState<{
+    phoneNumber: string;
+    untilMs: number;
+  } | null>(null);
   const haptics = useHaptics();
   const shakeStyle = useShake(shakeKey);
 
@@ -595,7 +715,25 @@ export function LoginScreen() {
         ? `Use a ${String(country.nationalNumberLength)} digit number for ${country.displayName}.`
         : null;
   const isPhoneReady = phoneError === null;
+  const sendBlocked =
+    sendRetry !== null &&
+    sendRetry.phoneNumber ===
+      buildPhoneNumberFromDraft(country, normalizedNationalNumber) &&
+    readCurrentTimeMs() < sendRetry.untilMs;
   const heroHeight = keyboardVisible ? 108 : 168;
+
+  useEffect(() => {
+    if (sendRetry === null) return;
+    const timer = setTimeout(
+      () => {
+        setSendRetry(null);
+      },
+      Math.max(0, sendRetry.untilMs - readCurrentTimeMs()),
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [sendRetry]);
 
   const updateHeroIndex = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const nextIndex = Math.round(
@@ -630,6 +768,7 @@ export function LoginScreen() {
 
   const requestOtp = async (
     nationalNumberOverride = normalizedNationalNumber,
+    existingAttempt?: AbortController,
   ) => {
     const normalizedOverride = normalizePhoneDigits(nationalNumberOverride);
     const nextPhoneError = validateNationalNumber(normalizedOverride);
@@ -640,19 +779,47 @@ export function LoginScreen() {
       return;
     }
 
-    setSubmitting(true);
+    const phoneNumber = buildPhoneNumberFromDraft(country, normalizedOverride);
+    if (!legalReady) {
+      if (legal.isError) void legal.refetch();
+      return;
+    }
+    if (submitting && existingAttempt === undefined) return;
+    if (
+      sendRetry?.phoneNumber === phoneNumber &&
+      readCurrentTimeMs() < sendRetry.untilMs
+    ) {
+      setError(
+        getOtpErrorMessage(
+          {
+            status: 429,
+            retryAfterSeconds: Math.ceil(
+              (sendRetry.untilMs - readCurrentTimeMs()) / 1000,
+            ),
+          },
+          'send',
+        ),
+      );
+      return;
+    }
+
+    const controller = existingAttempt ?? begin();
+    if (controller === null || controller.signal.aborted) return;
+    if (existingAttempt === undefined) setUsingPhoneHint(false);
     setError(null);
+    useAuthFlowStore.getState().setLegalConsentNotice(null);
+    const legalConsent =
+      legalRequired && legal.data ? signInLegalConsent(legal.data) : undefined;
 
     try {
-      const phoneNumber = buildPhoneNumberFromDraft(
-        country,
-        normalizedOverride,
-      );
       const result = await customerAuthAdapter.requestOtp({
         phoneNumber,
         referralCode: referralCode.length > 0 ? referralCode : null,
+        signal: controller.signal,
       });
+      assertOtpRequestActive(controller.signal);
       useAuthFlowStore.getState().setPendingOtpChallenge({
+        ...(legalConsent === undefined ? {} : { legalConsent }),
         invalidAttempts: 0,
         phoneNumber,
         requestId: result.requestId,
@@ -661,19 +828,29 @@ export function LoginScreen() {
       });
       router.replace('/(auth)/otp');
     } catch (error: unknown) {
+      if (controller.signal.aborted) return;
+      const retryAfterSeconds = getOtpRetryAfterSeconds(error);
+      if (retryAfterSeconds !== null)
+        setSendRetry({
+          phoneNumber,
+          untilMs: readCurrentTimeMs() + retryAfterSeconds * 1000,
+        });
       setError(getOtpErrorMessage(error, 'send'));
       setShakeKey((current) => current + 1);
     } finally {
-      setSubmitting(false);
+      finish(controller);
     }
   };
 
   const requestGoogleNumberSignIn = async () => {
-    setPhoneHintLoading(true);
+    const controller = begin();
+    if (controller === null) return;
+    setUsingPhoneHint(true);
     setError(null);
 
     try {
       const hintedPhoneNumber = await requestGooglePhoneNumberHint();
+      assertOtpRequestActive(controller.signal);
 
       if (hintedPhoneNumber === null) {
         return;
@@ -682,13 +859,14 @@ export function LoginScreen() {
       const hintedNationalNumber = nationalNumberFromHint(hintedPhoneNumber);
       setNationalNumber(hintedNationalNumber);
       setReferralValidation(null);
-      await requestOtp(hintedNationalNumber);
+      await requestOtp(hintedNationalNumber, controller);
     } catch (error: unknown) {
+      if (controller.signal.aborted) return;
       const normalized = normalizeApiError(error);
       setError(formatGooglePhoneHintError(normalized.message));
       setShakeKey((current) => current + 1);
     } finally {
-      setPhoneHintLoading(false);
+      finish(controller);
     }
   };
 
@@ -697,9 +875,20 @@ export function LoginScreen() {
       accessibilityRole="button"
       accessibilityState={{
         busy: submitting,
-        disabled: !isPhoneReady || phoneHintLoading,
+        disabled:
+          !isPhoneReady ||
+          submitting ||
+          phoneHintLoading ||
+          sendBlocked ||
+          (legalRequired && legal.isFetching),
       }}
-      disabled={!isPhoneReady || submitting || phoneHintLoading}
+      disabled={
+        !isPhoneReady ||
+        submitting ||
+        phoneHintLoading ||
+        sendBlocked ||
+        (legalRequired && legal.isFetching)
+      }
       onPress={() => {
         haptics.mediumConfirm();
         void requestOtp();
@@ -716,7 +905,11 @@ export function LoginScreen() {
         numberOfLines={1}
         style={styles.loginOtpButtonText}
       >
-        {submitting ? 'Sending...' : 'Get OTP'}
+        {submitting
+          ? 'Sending...'
+          : legalRequired && legal.isFetching
+            ? 'Loading...'
+            : 'Get OTP'}
       </Text>
     </Pressable>
   );
@@ -812,7 +1005,7 @@ export function LoginScreen() {
         <Animated.View style={shakeStyle}>
           <GlassSurface
             borderColor={
-              error !== null
+              loginError !== null
                 ? ui.color.status.error
                 : phoneFocused
                   ? ui.color.brand.primary
@@ -873,7 +1066,7 @@ export function LoginScreen() {
             />
           </GlassSurface>
         </Animated.View>
-        <FieldMessage message={error} />
+        <FieldMessage message={loginError} />
         <Pressable
           accessibilityRole="button"
           accessibilityState={{
@@ -940,9 +1133,44 @@ export function LoginScreen() {
         {keyboardVisible ? null : (
           <Text style={styles.loginTerms}>
             By tapping, you agree to our{' '}
-            <Text style={styles.loginTermsLink}>Terms of Use</Text> and{' '}
-            <Text style={styles.loginTermsLink}>Privacy Policy</Text>.{'\n'}All
-            your details are 100% safe & secure.
+            <Text
+              accessibilityRole="link"
+              onPress={() => {
+                haptics.selection();
+                router.push({
+                  pathname: '/legal/terms',
+                  params: {
+                    returnTo: '/(auth)/login',
+                    ...(legal.data?.status === 'READY'
+                      ? { revision: String(legal.data.documents[0].revision) }
+                      : {}),
+                  },
+                });
+              }}
+              style={styles.loginTermsLink}
+            >
+              Terms of Use
+            </Text>{' '}
+            and{' '}
+            <Text
+              accessibilityRole="link"
+              onPress={() => {
+                haptics.selection();
+                router.push({
+                  pathname: '/legal/privacy',
+                  params: {
+                    returnTo: '/(auth)/login',
+                    ...(legal.data?.status === 'READY'
+                      ? { revision: String(legal.data.documents[1].revision) }
+                      : {}),
+                  },
+                });
+              }}
+              style={styles.loginTermsLink}
+            >
+              Privacy Policy
+            </Text>
+            .{'\n'}All your details are 100% safe & secure.
           </Text>
         )}
       </GlassSurface>
@@ -977,14 +1205,18 @@ export function ReferralCodeScreen() {
     normalizePhoneDigits(nationalNumber),
   );
 
+  const capturedReferral = useRef<string | null>(null);
   useEffect(() => {
-    if (prefilledCode.length === 0 || prefilledCode === referralCode) {
+    if (
+      prefilledCode.length === 0 ||
+      capturedReferral.current === prefilledCode
+    ) {
       return;
     }
-
+    capturedReferral.current = prefilledCode;
     setReferralCode(prefilledCode);
     setReferralValidation(null);
-  }, [prefilledCode, referralCode, setReferralCode, setReferralValidation]);
+  }, [prefilledCode, setReferralCode, setReferralValidation]);
 
   const applyReferral = async () => {
     const normalizedCode = referralCode.trim().toUpperCase();
@@ -1030,7 +1262,11 @@ export function ReferralCodeScreen() {
               const returnTo = Array.isArray(params.returnTo)
                 ? params.returnTo[0]
                 : params.returnTo;
-              router.replace(returnTo ?? appRoutes.authLogin.path);
+              replaceAppRoute(
+                router,
+                returnTo ?? appRoutes.authLogin.path,
+                appRoutes.authLogin.path,
+              );
             }}
             title={referralCode.trim().length > 0 ? 'Done' : 'Skip for now'}
             variant="secondary"
@@ -1063,8 +1299,10 @@ export function ReferralCodeScreen() {
           autoCapitalize="characters"
           {...(error !== null ? { errorText: error } : {})}
           label="Code"
+          editable={!submitting}
           onChangeText={(value) => {
             setReferralCode(value.toUpperCase());
+            setReferralValidation(null);
             setError(null);
           }}
           placeholder="CONNECTO100"
@@ -1105,9 +1343,10 @@ export function OtpVerificationScreen() {
     updateInvalidAttempts,
   } = useAuthFlowStore();
   const [otpCode, setOtpCode] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const { begin, finish, submitting } = useOtpAttempt();
   const [error, setError] = useState<string | null>(null);
   const [currentTimeMs, setCurrentTimeMs] = useState(() => Date.now());
+  const [verifyBlockedUntilMs, setVerifyBlockedUntilMs] = useState(0);
   const [shakeKey, setShakeKey] = useState(0);
   const keyboardVisible = useKeyboardVisible();
   const authNavigationInFlight = useRef(false);
@@ -1141,6 +1380,7 @@ export function OtpVerificationScreen() {
   );
 
   const submitVerification = async () => {
+    if (submitting || Date.now() < verifyBlockedUntilMs) return;
     if (pendingOtpChallenge === null) {
       router.replace('/(auth)/login');
       return;
@@ -1152,16 +1392,24 @@ export function OtpVerificationScreen() {
       return;
     }
 
-    setSubmitting(true);
+    const controller = begin();
+    if (controller === null) return;
     setError(null);
 
+    let ownedSessionVersion: number | null = null;
     try {
+      const version = getSamvadSessionVersion();
       const result = await customerAuthAdapter.verifyOtp({
+        ...(pendingOtpChallenge.legalConsent === undefined
+          ? {}
+          : { legalConsent: pendingOtpChallenge.legalConsent }),
         code: otpCode,
         phoneNumber: pendingOtpChallenge.phoneNumber,
         referralCode: referralCode.length > 0 ? referralCode : null,
         requestId: pendingOtpChallenge.requestId,
+        signal: controller.signal,
       });
+      assertOtpRequestActive(controller.signal);
 
       if (result.kind === 'failure') {
         const nextAttempts =
@@ -1191,51 +1439,127 @@ export function OtpVerificationScreen() {
           phoneNumber: result.phoneNumber,
           status: result.status,
         });
-        await persistAuthSnapshot(getAuthSnapshot());
+        await persistAuthSnapshot(
+          getAuthSnapshot(),
+          controller.signal,
+          version,
+        );
+        assertOtpRequestActive(controller.signal);
         authNavigationInFlight.current = true;
         resetFlow();
         router.replace(route);
         return;
       }
 
+      let route: ReturnType<typeof resolveDefaultRoute>;
+      let stagedSnapshot: AuthStoreSnapshot | null = null;
       if (result.tokens !== undefined) {
-        await saveSamvadTokens(result.tokens);
+        assertSamvadSessionVersion(version);
+        const saving = saveSamvadTokens(
+          result.tokens,
+          version,
+          controller.signal,
+        );
+        const savingVersion = getSamvadSessionVersion();
+        if (savingVersion !== version) ownedSessionVersion = savingVersion;
+        await saving;
+        const restored = await restoreSamvadAuthSession(
+          getAuthSnapshot(),
+          controller.signal,
+        );
+        assertOtpRequestActive(controller.signal);
+        if (restored === null)
+          throw new Error('Your sign-in session expired. Please try again.');
+        stagedSnapshot = restored;
+        route = resolveDefaultRoute(restored);
+      } else {
+        route = completeAuthSession({
+          customerRouteTarget: result.customerRouteTarget,
+          phoneNumber: result.phoneNumber,
+          role: result.role,
+          sessionId: result.sessionId,
+        });
       }
-
-      const route = completeAuthSession({
-        customerRouteTarget: result.customerRouteTarget,
-        phoneNumber: result.phoneNumber,
-        role: result.role,
-        sessionId: result.sessionId,
-      });
+      if (result.customerRouteTarget === 'onboarding' && referralCode.trim()) {
+        if (stagedSnapshot !== null) {
+          stagedSnapshot = {
+            ...stagedSnapshot,
+            customerOnboarding: {
+              ...stagedSnapshot.customerOnboarding,
+              referralCode: referralCode.trim().toUpperCase(),
+            },
+          };
+        } else {
+          updateCustomerOnboardingDraft({
+            referralCode: referralCode.trim().toUpperCase(),
+          });
+        }
+      }
+      await persistAuthSnapshot(
+        stagedSnapshot ?? getAuthSnapshot(),
+        controller.signal,
+        ownedSessionVersion ?? version,
+      );
+      assertOtpRequestActive(controller.signal);
+      assertSamvadSessionVersion(ownedSessionVersion ?? version);
+      if (stagedSnapshot !== null)
+        route = hydrateNavigationAuth(stagedSnapshot).lastSafeRoute;
       haptics.success();
-      await persistAuthSnapshot(getAuthSnapshot());
       authNavigationInFlight.current = true;
       resetFlow();
       router.replace(route);
     } catch (error: unknown) {
+      if (controller.signal.aborted) return;
+      if (
+        error instanceof SamvadApiError &&
+        error.code === 'LEGAL_CONSENT_REQUIRED'
+      ) {
+        useAuthFlowStore
+          .getState()
+          .setLegalConsentNotice(
+            'Terms or Privacy Policy changed. Please review them and get a new OTP.',
+          );
+        setPendingOtpChallenge(null);
+        return;
+      }
+      const retryAfterSeconds = getOtpRetryAfterSeconds(error);
+      if (retryAfterSeconds !== null)
+        setVerifyBlockedUntilMs(Date.now() + retryAfterSeconds * 1000);
       setError(getOtpErrorMessage(error, 'verify'));
       setShakeKey((current) => current + 1);
     } finally {
+      if (controller.signal.aborted && ownedSessionVersion !== null) {
+        try {
+          await clearSamvadTokens(ownedSessionVersion);
+        } catch {
+          console.error(
+            'Could not remove cancelled sign-in credentials from secure storage.',
+          );
+        }
+      }
       if (!authNavigationInFlight.current) {
-        setSubmitting(false);
+        finish(controller);
       }
     }
   };
 
   const resendOtp = async () => {
+    if (submitting || remainingSeconds > 0) return;
     if (pendingOtpChallenge === null || remainingSeconds > 0) {
       return;
     }
 
-    setSubmitting(true);
+    const controller = begin();
+    if (controller === null) return;
     setError(null);
 
     try {
       const result = await customerAuthAdapter.requestOtp({
         phoneNumber: pendingOtpChallenge.phoneNumber,
         referralCode: referralCode.length > 0 ? referralCode : null,
+        signal: controller.signal,
       });
+      assertOtpRequestActive(controller.signal);
       setPendingOtpChallenge({
         ...pendingOtpChallenge,
         invalidAttempts: 0,
@@ -1245,9 +1569,17 @@ export function OtpVerificationScreen() {
       });
       setOtpCode('');
     } catch (error: unknown) {
+      if (controller.signal.aborted) return;
+      const retryAfterSeconds = getOtpRetryAfterSeconds(error);
+      if (retryAfterSeconds !== null && pendingOtpChallenge !== null)
+        setPendingOtpChallenge({
+          ...pendingOtpChallenge,
+          resendAfterSeconds: retryAfterSeconds,
+          sentAtMs: Date.now(),
+        });
       setError(getOtpErrorMessage(error, 'send'));
     } finally {
-      setSubmitting(false);
+      finish(controller);
     }
   };
 
@@ -1255,11 +1587,13 @@ export function OtpVerificationScreen() {
   const verifyButton = (
     <Button
       compact={keyboardVisible}
+      disabled={currentTimeMs < verifyBlockedUntilMs}
       loading={submitting}
       onPress={() => {
         void submitVerification();
       }}
       style={styles.otpVerifyButton}
+      testID="auth-verify-code"
       title="Verify code"
     />
   );

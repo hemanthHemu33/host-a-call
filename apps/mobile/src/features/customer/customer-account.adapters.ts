@@ -8,6 +8,14 @@ import {
 } from '@connecto/domain';
 
 import { mobileRuntimeConfig } from '@/config/runtime';
+import { getSamvadProfile } from '@/features/auth/samvad-auth.api';
+import {
+  assertSamvadSessionVersion,
+  getSamvadSessionVersion,
+  loadSamvadTokens,
+  withSamvadTokenRefresh,
+} from '@/features/auth/samvad-session.storage';
+import { secureStorage } from '@/platform/secure-storage';
 import {
   loadDiscoveryPreferences,
   persistDiscoveryPreferences,
@@ -18,6 +26,16 @@ import { frontendServices } from '@/services/adapters';
 
 import { customerNotificationNativeBridge } from './customer-account.native';
 import {
+  getSupportTicket,
+  getSupportTickets,
+  submitSupportTicket,
+} from './support.api';
+import {
+  deleteCallerAccount,
+  getCallerDeletionState,
+  type CallerDeletionResult,
+} from './caller-account.api';
+import {
   buildDeleteAccountState,
   buildNotificationDeepLink,
   customerAccountPersistedStateSchema,
@@ -25,6 +43,7 @@ import {
   customerSupportAttachmentSchema,
   customerSupportDraftSchema,
   customerSupportTicketSchema,
+  createSupportRequestKey,
   defaultCustomerSupportDraft,
   initialCustomerAccountState,
   resolveSupportCategoryLabel,
@@ -291,7 +310,14 @@ export interface CustomerAccountAdapter {
     customerId: string,
     notificationId: string,
   ): Promise<CustomerNotificationFeedItem | null>;
-  requestDeleteAccount(customerId: string): Promise<DeleteAccountState>;
+  requestDeleteAccount(
+    customerId: string,
+    balances: {
+      cashPaise: number;
+      promotionalPaise: number;
+      pendingCashRestorationPaise?: number;
+    },
+  ): Promise<DeleteAccountState | CallerDeletionResult>;
   saveSupportDraft(
     customerId: string,
     draft: CustomerSupportDraft,
@@ -299,6 +325,7 @@ export interface CustomerAccountAdapter {
   submitSupportTicket(
     customerId: string,
     draft: CustomerSupportDraft,
+    signal?: AbortSignal,
   ): Promise<CustomerSupportTicket>;
   triggerLocalNotificationPreview(input: {
     category: CustomerNotificationCategory;
@@ -681,7 +708,7 @@ export const createMockCustomerAccountAdapter = ({
   };
 };
 
-export const createUnavailableCustomerAccountAdapter = (
+const createUnavailableCustomerAccountAdapter = (
   providerMode: Exclude<FrontendProviderMode, 'mock'>,
 ): CustomerAccountAdapter => ({
   clear: () => Promise.reject(unavailable(providerMode)),
@@ -706,7 +733,132 @@ export const createUnavailableCustomerAccountAdapter = (
     Promise.reject(unavailable(providerMode)),
 });
 
+const freshSupportDraft = (): CustomerSupportDraft => ({
+  ...defaultCustomerSupportDraft,
+  idempotencyKey: createSupportRequestKey(),
+});
+
+let supportDraftUserId: string | null = null;
+let supportDraftAccessToken: string | null = null;
+let supportDraftSessionVersion: number | null = null;
+let supportDraftWrite = Promise.resolve();
+const supportDraftKey = async (expectedUserId: string) => {
+  const version = getSamvadSessionVersion();
+  const tokens = await loadSamvadTokens();
+  assertSamvadSessionVersion(version);
+  if (!tokens) throw new Error('Sign in to access your support draft.');
+  if (
+    supportDraftSessionVersion === version &&
+    supportDraftAccessToken === tokens.accessToken &&
+    supportDraftUserId
+  ) {
+    if (supportDraftUserId !== expectedUserId)
+      throw new Error('Your account changed. Reopen Support.');
+    return { key: `connecto.support.draft.${supportDraftUserId}`, version };
+  }
+  const { result, tokens: verifiedTokens } = await withSamvadTokenRefresh(
+    (token) => getSamvadProfile(token),
+    undefined,
+    version,
+  );
+  assertSamvadSessionVersion(version);
+  if (result.user.id !== expectedUserId)
+    throw new Error('Your account changed. Reopen Support.');
+  supportDraftUserId = result.user.id;
+  supportDraftAccessToken = verifiedTokens.accessToken;
+  supportDraftSessionVersion = version;
+  return { key: `connecto.support.draft.${result.user.id}`, version };
+};
+
+export const clearCallerSupportDraft = async (userId: string) => {
+  await supportDraftWrite.catch(() => undefined);
+  await secureStorage.deleteItemAsync(`connecto.support.draft.${userId}`);
+  if (supportDraftUserId === userId) {
+    supportDraftUserId = null;
+    supportDraftAccessToken = null;
+    supportDraftSessionVersion = null;
+  }
+};
+
+const createLiveCustomerAccountAdapter = (
+  providerMode: Exclude<FrontendProviderMode, 'mock'>,
+): CustomerAccountAdapter => ({
+  ...createUnavailableCustomerAccountAdapter(providerMode),
+  async getDeleteAccountState() {
+    const state = await getCallerDeletionState();
+    return state.eligible
+      ? {
+          status: 'eligible' as const,
+          cashBalancePaise: state.cashBalancePaise,
+          promotionalBalancePaise: state.promotionalBalancePaise,
+          pendingCashRestorationPaise: state.pendingCashRestorationPaise,
+          debtBalancePaise: state.debtBalancePaise,
+        }
+      : {
+          status: 'blocked' as const,
+          reasons: state.reasons,
+          cashBalancePaise: state.cashBalancePaise,
+          promotionalBalancePaise: state.promotionalBalancePaise,
+          pendingCashRestorationPaise: state.pendingCashRestorationPaise,
+          debtBalancePaise: state.debtBalancePaise,
+        };
+  },
+  async requestDeleteAccount(_customerId, balances) {
+    return deleteCallerAccount(
+      balances.cashPaise,
+      balances.promotionalPaise,
+      balances.pendingCashRestorationPaise,
+    );
+  },
+  async getSupportDraft(customerId) {
+    const { key, version } = await supportDraftKey(customerId);
+    const raw = await secureStorage.getItemAsync(key);
+    assertSamvadSessionVersion(version);
+    if (!raw) return freshSupportDraft();
+    try {
+      const parsed = customerSupportDraftSchema.parse(
+        JSON.parse(raw) as unknown,
+      );
+      return parsed.idempotencyKey
+        ? parsed
+        : { ...parsed, idempotencyKey: freshSupportDraft().idempotencyKey };
+    } catch {
+      await secureStorage.deleteItemAsync(key);
+      assertSamvadSessionVersion(version);
+      return freshSupportDraft();
+    }
+  },
+  async saveSupportDraft(customerId, draft) {
+    const parsed = customerSupportDraftSchema.parse({
+      ...draft,
+      idempotencyKey:
+        draft.idempotencyKey ?? freshSupportDraft().idempotencyKey,
+    });
+    const { key, version } = await supportDraftKey(customerId);
+    supportDraftWrite = supportDraftWrite
+      .catch(() => undefined)
+      .then(() => {
+        assertSamvadSessionVersion(version);
+        return secureStorage.setItemAsync(key, JSON.stringify(parsed));
+      });
+    await supportDraftWrite;
+    assertSamvadSessionVersion(version);
+    return parsed;
+  },
+  async listSupportTickets() {
+    return (await getSupportTickets()).items;
+  },
+  getSupportTicket(ticketId) {
+    return getSupportTicket(ticketId);
+  },
+  async submitSupportTicket(customerId, draft, signal) {
+    const { version } = await supportDraftKey(customerId);
+    assertSamvadSessionVersion(version);
+    return submitSupportTicket(draft, customerId, signal);
+  },
+});
+
 export const customerAccountAdapter =
   mobileRuntimeConfig.providerMode === 'mock'
     ? createMockCustomerAccountAdapter()
-    : createUnavailableCustomerAccountAdapter(mobileRuntimeConfig.providerMode);
+    : createLiveCustomerAccountAdapter(mobileRuntimeConfig.providerMode);

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { secureStorage } from '@/platform/secure-storage';
 
 const storage = vi.hoisted(() => new Map<string, string>());
 
@@ -24,12 +25,110 @@ import {
   resetAuthStore,
 } from '@/store/auth.store';
 
-import { loadPersistedAuthSnapshot, persistAuthSnapshot } from './auth.storage';
+import {
+  clearPersistedAuthSnapshot,
+  loadPersistedAuthSnapshot,
+  persistAuthSnapshot,
+} from './auth.storage';
 
 describe('auth onboarding persistence', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   beforeEach(() => {
     storage.clear();
     resetAuthStore();
+  });
+
+  it('keeps the entered referral code through an onboarding restart', async () => {
+    await persistAuthSnapshot({
+      ...initialAuthStore,
+      customerOnboarding: {
+        ...initialCustomerOnboardingDraft,
+        referralCode: 'SAMVAD-TEST',
+      },
+    });
+    const restored = await loadPersistedAuthSnapshot();
+    expect(restored.customerOnboarding.referralCode).toBe('SAMVAD-TEST');
+  });
+
+  it('does not restore an older snapshot after a concurrent clear', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(secureStorage, 'setItemAsync').mockImplementationOnce(
+      async (key, value) => {
+        await gate;
+        storage.set(key, value);
+      },
+    );
+    const pending = persistAuthSnapshot(initialAuthStore);
+    await Promise.resolve();
+    const cleared = clearPersistedAuthSnapshot();
+    release();
+    await Promise.all([pending, cleared]);
+    expect(storage.size).toBe(0);
+  });
+
+  it('discards a snapshot cancelled while the native write finishes', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const controller = new AbortController();
+    vi.spyOn(secureStorage, 'setItemAsync').mockImplementationOnce(
+      async (key, value) => {
+        await gate;
+        storage.set(key, value);
+      },
+    );
+    const pending = persistAuthSnapshot(initialAuthStore, controller.signal);
+    const rejected = expect(pending).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    await Promise.resolve();
+    controller.abort();
+    release();
+    await rejected;
+    expect(storage.size).toBe(0);
+  });
+
+  it('keeps a newer queued snapshot when an older cancelled write finishes', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const controller = new AbortController();
+    vi.spyOn(secureStorage, 'setItemAsync').mockImplementationOnce(
+      async (key, value) => {
+        await gate;
+        storage.set(key, value);
+      },
+    );
+    const old = persistAuthSnapshot(initialAuthStore, controller.signal);
+    const rejected = expect(old).rejects.toMatchObject({ name: 'AbortError' });
+    await Promise.resolve();
+    controller.abort();
+    const next = { ...initialAuthStore, sessionId: 'newer-account' };
+    const saved = persistAuthSnapshot(next);
+    release();
+    await Promise.all([rejected, saved]);
+    expect(await loadPersistedAuthSnapshot(false)).toEqual(next);
+  });
+
+  it('can read a snapshot without trusting it before backend verification', async () => {
+    await persistAuthSnapshot({
+      ...initialAuthStore,
+      sessionId: 'previous-session',
+      role: 'customer',
+      phoneNumber: '+919876543210',
+      accountStatus: 'active',
+      ageGateStatus: 'confirmed',
+    });
+    const parsed = await loadPersistedAuthSnapshot(false);
+    expect(parsed.sessionId).toBe('previous-session');
+    expect(getAuthSnapshot().sessionId).toBeNull();
   });
 
   it('reopens a submitted host application on the pending approval screen', async () => {

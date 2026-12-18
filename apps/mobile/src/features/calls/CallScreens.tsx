@@ -1,21 +1,18 @@
+import { usePolicyFeature } from '@/features/platform-policy/platform-policy.state';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import {
   Camera,
   Flag,
-  Headphones,
   IndianRupee,
   Mic,
-  Phone,
   PhoneOff,
   RefreshCw,
-  ShieldAlert,
   Sparkles,
-  UserX,
   Video,
   Volume2,
 } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import {
   useCallback,
   useEffect,
@@ -32,15 +29,11 @@ import {
   type ImageSourcePropType,
 } from 'react-native';
 import Animated from 'react-native-reanimated';
-
 import {
   normalizeApiError,
   type ActiveCallEvent,
   type ActiveCallState,
-  type HostSummary,
 } from '@connecto/domain';
-
-import { ConversationOrb } from '@/components/animations/ConversationOrb';
 import { LottieIllustration } from '@/components/animations/LottieIllustration';
 import {
   NetworkQualityMiniGraph,
@@ -52,20 +45,11 @@ import { CallScreen, useResponsiveLayout } from '@/components/layout';
 import { BottomSheetWrapper } from '@/components/ui';
 import { Button, CallControlButton } from '@/components/ui/controls';
 import { Banner, ConfirmationDialog } from '@/components/ui/feedback';
-import {
-  Avatar,
-  Card,
-  EmptyState,
-  ErrorState,
-  Skeleton,
-  StatusBadge,
-} from '@/components/ui/surfaces';
+import { Card, StatusBadge } from '@/components/ui/surfaces';
 import { ui } from '@/components/ui/theme';
 import {
   formatMoney,
   mobileDataIds,
-  useCustomerProfileQuery,
-  useHostsQuery,
   useWalletQuery,
 } from '@/features/data/mobileDataHooks';
 import { appRoutes } from '@/navigation/routes';
@@ -94,27 +78,11 @@ import {
   updateActiveCallSessionStore,
   useActiveCallStore,
 } from '@/store/call.store';
-import { getAuthSnapshot } from '@/store/auth.store';
-import {
-  defaultDiscoveryPreferences,
-  type DiscoveryPreferences,
-} from '@/features/discovery/discovery.models';
-import { loadDiscoveryPreferences } from '@/features/discovery/discovery.storage';
 
 import {
   callPreconnectAdapter,
   callPreconnectRuntimeConfig,
   callSessionAdapter,
-  minimumVoiceBalancePaise,
-  outgoingCallRouteParamsForHost,
-  parseOutgoingCallRouteParams,
-  resolveCallPreconnect,
-  ringWithTimeout,
-  type CallIntent,
-  type CallMediaResource,
-  type CallPreconnectResult,
-  type MicrophonePermissionState,
-  type OutgoingCallRouteParams,
 } from './call.preconnect';
 import { CallReportComposer } from './CallReportComposer';
 import {
@@ -145,10 +113,7 @@ import {
   getReconnectRemainingMs,
   type CallSummaryEndReason,
 } from './call-safety';
-import {
-  PostCallSummaryScreen,
-  prePersistPostCallRecord,
-} from '@/features/post-call/PostCallScreens';
+import { prePersistPostCallRecord } from '@/features/post-call/post-call.adapters';
 import { videoUpgradePermissionAdapter } from './video-upgrade.adapter';
 import {
   canCancelVideoUpgrade,
@@ -574,1077 +539,11 @@ function VideoUnlockPriorityCard({
   );
 }
 
-type DiscoveryPreferencesLoadState =
-  | { kind: 'error'; message: string }
-  | { data: DiscoveryPreferences; kind: 'ready' }
-  | { kind: 'loading' };
-
-type PreconnectPhase =
-  | { kind: 'accepted'; intent: CallIntent }
-  | {
-      kind: 'account-blocked';
-      reason: Extract<
-        CallPreconnectResult,
-        { kind: 'account-blocked' }
-      >['reason'];
-    }
-  | { kind: 'busy' }
-  | { kind: 'cancelled' }
-  | { kind: 'checking'; body: string; title: string }
-  | { kind: 'connection-failed'; message: string }
-  | { kind: 'host-blocked' }
-  | { kind: 'idle' }
-  | {
-      kind: 'insufficient-balance';
-      minimumRequiredBalancePaise: number;
-      shortfallPaise: number;
-    }
-  | { kind: 'loading'; message: string }
-  | { kind: 'microphone-denied' }
-  | {
-      errorMessage?: string;
-      kind: 'microphone-explanation';
-      requesting: boolean;
-    }
-  | { kind: 'no-answer' }
-  | { kind: 'rejected' }
-  | { intent: CallIntent; kind: 'ringing' };
-
-const terminalPhaseCopy = {
-  busy: {
-    body: 'This host is already on another call. Try an alternative host without any charge.',
-    title: 'Host is busy',
-  },
-  cancelled: {
-    body: 'The call request was cancelled before connection. No charge was created.',
-    title: 'Call cancelled',
-  },
-  'connection-failed': {
-    body: 'The call could not be connected. Try again or choose another online host.',
-    title: 'Connection failed',
-  },
-  'host-blocked': {
-    body: 'This host is blocked on this device. Choose another online host from discovery.',
-    title: 'Host blocked',
-  },
-  'microphone-denied': {
-    body: 'Microphone access is required for a voice call. Enable it in system settings, then try again.',
-    title: 'Microphone blocked',
-  },
-  'no-answer': {
-    body: 'The host did not answer in time. No charge was created.',
-    title: 'No answer',
-  },
-  rejected: {
-    body: 'The host declined the request. No charge was created.',
-    title: 'Call rejected',
-  },
-} as const;
-
-const accountBlockCopy = {
-  blocked:
-    'This account is blocked for calling. Contact support if this looks wrong.',
-  'signed-out': 'Sign in again before starting a voice call.',
-  suspended:
-    'This account is suspended for calling. Contact support if this looks wrong.',
-  'wrong-role': 'Switch to a customer account before starting a host call.',
-} as const satisfies Record<
-  Extract<CallPreconnectResult, { kind: 'account-blocked' }>['reason'],
-  string
->;
-
-const isCancellablePhase = (phase: PreconnectPhase) =>
-  phase.kind === 'checking' ||
-  phase.kind === 'loading' ||
-  phase.kind === 'microphone-explanation' ||
-  phase.kind === 'ringing';
-
 const isControllerCancelled = (controller: AbortController) =>
   controller.signal.aborted;
 
-const findSelectedHost = (
-  hosts: readonly HostSummary[] | undefined,
-  routeParams: OutgoingCallRouteParams,
-) =>
-  routeParams.discoveryHostId === null
-    ? undefined
-    : hosts?.find((host) => host.id === routeParams.discoveryHostId);
-
-const hostDisplayName = (
-  host: HostSummary | undefined,
-  routeParams: OutgoingCallRouteParams,
-) => host?.displayName ?? routeParams.discoveryHostName ?? 'Selected host';
-
-const hostLanguageLabel = (
-  host: HostSummary | undefined,
-  routeParams: OutgoingCallRouteParams,
-) => host?.language ?? routeParams.discoveryHostLanguage ?? 'Voice host';
-
-function AlternativeHosts({
-  hosts,
-  onCall,
-}: {
-  hosts: readonly HostSummary[];
-  onCall: (host: HostSummary) => void;
-}) {
-  if (hosts.length === 0) {
-    return (
-      <Text style={styles.preconnectMuted}>
-        No alternative online hosts are available in this mock list right now.
-      </Text>
-    );
-  }
-
-  return (
-    <View style={styles.alternativeStack}>
-      <Text style={styles.preconnectEyebrow}>Alternative hosts</Text>
-      {hosts.map((host) => (
-        <View key={host.id} style={styles.alternativeRow}>
-          <Avatar label={host.displayName} size="sm" />
-          <View style={styles.alternativeCopy}>
-            <Text style={styles.alternativeName}>{host.displayName}</Text>
-            <Text style={styles.preconnectMuted}>
-              {host.language} · {host.rank}
-            </Text>
-          </View>
-          <Button
-            compact
-            onPress={() => {
-              onCall(host);
-            }}
-            title="Call"
-          />
-        </View>
-      ))}
-    </View>
-  );
-}
-
-export function OutgoingCallScreen() {
-  const params = useLocalSearchParams<{
-    discoveryAutoConnect?: string;
-    discoveryCandidateHostIds?: string;
-    discoveryHostId?: string;
-    discoveryHostLanguage?: string;
-    discoveryHostName?: string;
-    discoveryHostRank?: string;
-    discoveryInitialState?: string;
-  }>();
-  const routeParams = useMemo(
-    () => parseOutgoingCallRouteParams(params),
-    [params],
-  );
-  const router = useRouter();
-  const haptics = useHaptics();
-  const hostsQuery = useHostsQuery();
-  const walletQuery = useWalletQuery();
-  const customerQuery = useCustomerProfileQuery();
-  const [preferencesState, setPreferencesState] =
-    useState<DiscoveryPreferencesLoadState>({ kind: 'loading' });
-  const [phase, setPhase] = useState<PreconnectPhase>({
-    kind: routeParams.discoveryAutoConnect === 'true' ? 'loading' : 'idle',
-    message: 'Preparing voice call',
-  });
-  const activeAbortControllerRef = useRef<AbortController | null>(null);
-  const activeIntentRef = useRef<CallIntent | null>(null);
-  const activeMediaResourceRef = useRef<CallMediaResource | null>(null);
-  const autoStartedKeyRef = useRef<string | null>(null);
-  const flowRunningRef = useRef(false);
-  const mountedRef = useRef(true);
-  const selectedHost = useMemo(
-    () => findSelectedHost(hostsQuery.data, routeParams),
-    [hostsQuery.data, routeParams],
-  );
-  const randomCandidateHostIds = useMemo(
-    () =>
-      routeParams.discoveryCandidateHostIds
-        ?.split(',')
-        .map((hostId) => hostId.trim())
-        .filter((hostId) => hostId.length > 0) ?? [],
-    [routeParams.discoveryCandidateHostIds],
-  );
-  const preferences =
-    preferencesState.kind === 'ready'
-      ? preferencesState.data
-      : defaultDiscoveryPreferences;
-  const alternativeHosts = useMemo(() => {
-    if (hostsQuery.data === undefined) {
-      return [];
-    }
-
-    const onlineHosts = hostsQuery.data.filter(
-      (host) =>
-        host.availability === 'online' &&
-        host.id !== selectedHost?.id &&
-        !preferences.blockedHostIds.includes(host.id),
-    );
-
-    if (randomCandidateHostIds.length === 0) {
-      return onlineHosts.slice(0, 3);
-    }
-
-    return randomCandidateHostIds
-      .map((hostId) => onlineHosts.find((host) => host.id === hostId))
-      .filter((host): host is HostSummary => host !== undefined)
-      .slice(0, 3);
-  }, [
-    hostsQuery.data,
-    preferences.blockedHostIds,
-    randomCandidateHostIds,
-    selectedHost?.id,
-  ]);
-  const hostName = hostDisplayName(selectedHost, routeParams);
-  const hostLanguage = hostLanguageLabel(selectedHost, routeParams);
-  const preconnectHostProfileImageUri = hostProfileImageUriForCall(
-    hostName,
-    selectedHost?.profileImageUri,
-  );
-  const customerName = customerQuery.data?.displayName ?? 'You';
-  const preconnectCustomerProfileImageUri = hostProfileImageUriForCall(
-    customerName,
-    customerQuery.data?.profileImageUri,
-  );
-  const avatarPulseStyle = usePulseStyle(phase.kind === 'ringing');
-
-  useCameraSessionLifecycle(false);
-
-  const safeSetPhase = useCallback((nextPhase: PreconnectPhase) => {
-    if (mountedRef.current) {
-      setPhase(nextPhase);
-    }
-  }, []);
-
-  const releaseActiveResources = useCallback(
-    ({ abort = true }: { abort?: boolean } = {}) => {
-      if (abort) {
-        activeAbortControllerRef.current?.abort(new Error('call-cleanup'));
-      }
-
-      activeAbortControllerRef.current = null;
-
-      if (activeMediaResourceRef.current !== null) {
-        void callPreconnectAdapter.releaseVoiceResources(
-          activeMediaResourceRef.current.id,
-        );
-        activeMediaResourceRef.current = null;
-      }
-
-      if (activeIntentRef.current !== null) {
-        void callPreconnectAdapter.releaseCallIntent(
-          activeIntentRef.current.id,
-        );
-        activeIntentRef.current = null;
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    mountedRef.current = true;
-
-    return () => {
-      mountedRef.current = false;
-      releaseActiveResources();
-    };
-  }, [releaseActiveResources]);
-
-  useEffect(() => {
-    let active = true;
-
-    loadDiscoveryPreferences()
-      .then((nextPreferences) => {
-        if (active) {
-          setPreferencesState({ data: nextPreferences, kind: 'ready' });
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) {
-          setPreferencesState({
-            kind: 'error',
-            message: normalizeApiError(error).message,
-          });
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const routeToHost = useCallback(
-    (host: HostSummary) => {
-      releaseActiveResources();
-      autoStartedKeyRef.current = null;
-      router.replace({
-        params: {
-          ...outgoingCallRouteParamsForHost(host),
-          ...(randomCandidateHostIds.length > 0
-            ? {
-                discoveryCandidateHostIds: randomCandidateHostIds.join(','),
-                discoveryInitialState: 'random',
-              }
-            : {}),
-        },
-        pathname: appRoutes.callOutgoing.path,
-      });
-    },
-    [randomCandidateHostIds, releaseActiveResources, router],
-  );
-
-  const addMoneyForCall = useCallback(() => {
-    if (selectedHost === undefined) {
-      return;
-    }
-
-    releaseActiveResources();
-    router.push({
-      params: {
-        ...outgoingCallRouteParamsForHost(selectedHost),
-        origin: 'call',
-        returnTo: appRoutes.callOutgoing.path,
-      },
-      pathname: appRoutes.customerAddMoney.path,
-    });
-  }, [releaseActiveResources, router, selectedHost]);
-
-  const applyPreconnectResult = useCallback(
-    (result: Exclude<CallPreconnectResult, { kind: 'ready' }>) => {
-      flowRunningRef.current = false;
-
-      switch (result.kind) {
-        case 'account-blocked':
-          haptics.reject();
-          safeSetPhase({ kind: 'account-blocked', reason: result.reason });
-          return;
-        case 'host-blocked':
-          haptics.reject();
-          safeSetPhase({ kind: 'host-blocked' });
-          return;
-        case 'host-unavailable':
-          haptics.reject();
-          safeSetPhase(
-            result.reason === 'busy'
-              ? { kind: 'busy' }
-              : {
-                  kind: 'connection-failed',
-                  message: 'The host is not available for calls right now.',
-                },
-          );
-          return;
-        case 'insufficient-balance':
-          haptics.lowBalance();
-          safeSetPhase({
-            kind: 'insufficient-balance',
-            minimumRequiredBalancePaise: result.minimumRequiredBalancePaise,
-            shortfallPaise: result.shortfallPaise,
-          });
-          return;
-        case 'microphone-denied':
-          haptics.reject();
-          safeSetPhase({ kind: 'microphone-denied' });
-          return;
-        case 'microphone-explanation':
-          safeSetPhase({ kind: 'microphone-explanation', requesting: false });
-          return;
-      }
-    },
-    [haptics, safeSetPhase],
-  );
-
-  const continueAfterMicrophone = useCallback(
-    async (
-      permission: MicrophonePermissionState,
-      controller: AbortController,
-    ) => {
-      if (
-        selectedHost === undefined ||
-        walletQuery.data === undefined ||
-        preferencesState.kind !== 'ready'
-      ) {
-        flowRunningRef.current = false;
-        return;
-      }
-
-      const result = resolveCallPreconnect({
-        account: getAuthSnapshot(),
-        blockedHostIds: preferencesState.data.blockedHostIds,
-        host: selectedHost,
-        microphonePermission: permission,
-        wallet: walletQuery.data,
-      });
-
-      if (result.kind !== 'ready') {
-        applyPreconnectResult(result);
-        return;
-      }
-
-      try {
-        safeSetPhase({
-          body: 'Creating a call intent. No wallet charge is made before connection.',
-          kind: 'checking',
-          title: 'Preparing call',
-        });
-
-        const intent = await callPreconnectAdapter.createCallIntent({
-          customerId: mobileDataIds.customerId,
-          host: selectedHost,
-          minimumRequiredBalancePaise: result.minimumRequiredBalancePaise,
-        });
-        activeIntentRef.current = intent;
-
-        if (isControllerCancelled(controller)) {
-          flowRunningRef.current = false;
-          releaseActiveResources({ abort: false });
-          safeSetPhase({ kind: 'cancelled' });
-          return;
-        }
-
-        safeSetPhase({
-          body: 'Preparing microphone and voice resources before the host is rung.',
-          kind: 'checking',
-          title: 'Preparing microphone',
-        });
-
-        const mediaResource =
-          await callPreconnectAdapter.prepareVoiceResources(intent);
-
-        if (isControllerCancelled(controller)) {
-          activeMediaResourceRef.current = mediaResource;
-          flowRunningRef.current = false;
-          releaseActiveResources({ abort: false });
-          safeSetPhase({ kind: 'cancelled' });
-          return;
-        }
-
-        activeMediaResourceRef.current = mediaResource;
-        safeSetPhase({ intent, kind: 'ringing' });
-
-        const outcome = await ringWithTimeout({
-          adapter: callPreconnectAdapter,
-          intent,
-          signal: controller.signal,
-          timeoutMs: callPreconnectRuntimeConfig.ringTimeoutMs,
-        });
-
-        flowRunningRef.current = false;
-
-        if (outcome === 'cancelled') {
-          releaseActiveResources({ abort: false });
-          safeSetPhase({ kind: 'cancelled' });
-          return;
-        }
-
-        if (outcome === 'accepted') {
-          const activeSession = await callSessionAdapter.startVoiceSession({
-            host: selectedHost,
-            intent,
-            mediaResource,
-          });
-
-          try {
-            await activeCallSessionAdapter.connectSession({
-              session: activeSession,
-            });
-          } catch (error: unknown) {
-            await Promise.allSettled([
-              activeCallSessionAdapter.disconnectSession({
-                session: activeSession,
-              }),
-              callSessionAdapter.endVoiceSession(activeSession.id),
-              callPreconnectAdapter.releaseCallIntent(intent.id),
-              callPreconnectAdapter.releaseVoiceResources(mediaResource.id),
-            ]);
-
-            throw error;
-          }
-
-          useActiveCallStore
-            .getState()
-            .startActiveCall(activeSession.callId, activeSession);
-          activeAbortControllerRef.current = null;
-          activeIntentRef.current = null;
-          activeMediaResourceRef.current = null;
-          haptics.callAccepted();
-          safeSetPhase({ intent, kind: 'accepted' });
-          router.replace(appRoutes.callVoice.path);
-          return;
-        }
-
-        releaseActiveResources({ abort: false });
-        haptics.reject();
-
-        if (outcome === 'busy') {
-          safeSetPhase({ kind: 'busy' });
-          return;
-        }
-
-        if (outcome === 'rejected') {
-          safeSetPhase({ kind: 'rejected' });
-          return;
-        }
-
-        if (outcome === 'no-answer' || outcome === 'timeout') {
-          safeSetPhase({ kind: 'no-answer' });
-          return;
-        }
-
-        safeSetPhase({
-          kind: 'connection-failed',
-          message:
-            'The mock call adapter could not establish a ringing session.',
-        });
-      } catch (error: unknown) {
-        releaseActiveResources({ abort: false });
-        flowRunningRef.current = false;
-
-        if (controller.signal.aborted) {
-          safeSetPhase({ kind: 'cancelled' });
-          return;
-        }
-
-        haptics.reject();
-        safeSetPhase({
-          kind: 'connection-failed',
-          message: normalizeApiError(error).message,
-        });
-      }
-    },
-    [
-      applyPreconnectResult,
-      haptics,
-      preferencesState,
-      releaseActiveResources,
-      router,
-      safeSetPhase,
-      selectedHost,
-      walletQuery.data,
-    ],
-  );
-
-  const beginPreconnect = useCallback(async () => {
-    if (
-      flowRunningRef.current ||
-      selectedHost === undefined ||
-      walletQuery.data === undefined ||
-      preferencesState.kind !== 'ready'
-    ) {
-      return;
-    }
-
-    flowRunningRef.current = true;
-    releaseActiveResources();
-
-    const controller = new AbortController();
-    activeAbortControllerRef.current = controller;
-
-    const earlyResult = resolveCallPreconnect({
-      account: getAuthSnapshot(),
-      blockedHostIds: preferencesState.data.blockedHostIds,
-      host: selectedHost,
-      microphonePermission: 'prompt',
-      wallet: walletQuery.data,
-    });
-
-    if (earlyResult.kind === 'ready') {
-      await continueAfterMicrophone('granted', controller);
-      return;
-    }
-
-    if (earlyResult.kind !== 'microphone-explanation') {
-      applyPreconnectResult(earlyResult);
-      return;
-    }
-
-    try {
-      safeSetPhase({
-        body: 'Checking account, host availability, wallet balance, and microphone status in order.',
-        kind: 'checking',
-        title: 'Running call preflight',
-      });
-
-      const permission = await callPreconnectAdapter.getMicrophonePermission();
-
-      if (controller.signal.aborted) {
-        flowRunningRef.current = false;
-        safeSetPhase({ kind: 'cancelled' });
-        return;
-      }
-
-      await continueAfterMicrophone(permission, controller);
-    } catch (error: unknown) {
-      flowRunningRef.current = false;
-
-      if (controller.signal.aborted) {
-        safeSetPhase({ kind: 'cancelled' });
-        return;
-      }
-
-      haptics.reject();
-      safeSetPhase({
-        kind: 'connection-failed',
-        message: normalizeApiError(error).message,
-      });
-    }
-  }, [
-    applyPreconnectResult,
-    continueAfterMicrophone,
-    haptics,
-    preferencesState,
-    releaseActiveResources,
-    safeSetPhase,
-    selectedHost,
-    walletQuery.data,
-  ]);
-
-  useEffect(() => {
-    if (
-      routeParams.discoveryAutoConnect !== 'true' ||
-      selectedHost === undefined ||
-      walletQuery.data === undefined ||
-      preferencesState.kind !== 'ready'
-    ) {
-      return;
-    }
-
-    const autoKey = [
-      selectedHost.id,
-      String(walletQuery.data.balance.amountPaise),
-      preferencesState.data.blockedHostIds.join(','),
-    ].join(':');
-
-    if (autoStartedKeyRef.current === autoKey) {
-      return;
-    }
-
-    autoStartedKeyRef.current = autoKey;
-    void beginPreconnect();
-  }, [
-    beginPreconnect,
-    preferencesState,
-    routeParams.discoveryAutoConnect,
-    selectedHost,
-    walletQuery.data,
-  ]);
-
-  const retryCurrentHost = useCallback(() => {
-    autoStartedKeyRef.current = null;
-    void beginPreconnect();
-  }, [beginPreconnect]);
-
-  const requestMicrophone = useCallback(async () => {
-    if (flowRunningRef.current) {
-      return;
-    }
-
-    const controller = new AbortController();
-    activeAbortControllerRef.current = controller;
-    flowRunningRef.current = true;
-    safeSetPhase({ kind: 'microphone-explanation', requesting: true });
-
-    try {
-      const permission =
-        await callPreconnectAdapter.requestMicrophonePermission();
-
-      if (controller.signal.aborted) {
-        flowRunningRef.current = false;
-        safeSetPhase({ kind: 'cancelled' });
-        return;
-      }
-
-      await continueAfterMicrophone(permission, controller);
-    } catch (error: unknown) {
-      flowRunningRef.current = false;
-      safeSetPhase({
-        errorMessage: normalizeApiError(error).message,
-        kind: 'microphone-explanation',
-        requesting: false,
-      });
-    }
-  }, [continueAfterMicrophone, safeSetPhase]);
-
-  const cancelOutgoing = useCallback(() => {
-    flowRunningRef.current = false;
-    releaseActiveResources();
-    safeSetPhase({ kind: 'cancelled' });
-  }, [releaseActiveResources, safeSetPhase]);
-
-  const renderPhaseContent = () => {
-    if (routeParams.discoveryHostId === null) {
-      return (
-        <EmptyState
-          actionLabel="Back to Home"
-          icon={PhoneOff}
-          message="Choose an online host from Home to start a one-tap voice call."
-          onAction={() => {
-            router.replace(appRoutes.customerHome.path);
-          }}
-          title="No host selected"
-        />
-      );
-    }
-
-    if (hostsQuery.isPending || walletQuery.isPending) {
-      return (
-        <Card style={styles.preconnectCard}>
-          <Skeleton lines={4} />
-        </Card>
-      );
-    }
-
-    if (hostsQuery.isError || walletQuery.isError) {
-      const error = hostsQuery.error ?? walletQuery.error;
-
-      return (
-        <ErrorState
-          message={normalizeApiError(error).message}
-          onRetry={() => {
-            void Promise.all([hostsQuery.refetch(), walletQuery.refetch()]);
-          }}
-          title="Could not prepare call"
-        />
-      );
-    }
-
-    if (preferencesState.kind === 'loading') {
-      return (
-        <Card style={styles.preconnectCard}>
-          <Skeleton lines={3} />
-        </Card>
-      );
-    }
-
-    if (preferencesState.kind === 'error') {
-      return (
-        <ErrorState
-          message={preferencesState.message}
-          onRetry={() => {
-            setPreferencesState({ kind: 'loading' });
-            loadDiscoveryPreferences()
-              .then((data) => {
-                setPreferencesState({ data, kind: 'ready' });
-              })
-              .catch((error: unknown) => {
-                setPreferencesState({
-                  kind: 'error',
-                  message: normalizeApiError(error).message,
-                });
-              });
-          }}
-          title="Could not load call preferences"
-        />
-      );
-    }
-
-    if (selectedHost === undefined) {
-      return (
-        <ErrorState
-          message="The selected host is no longer available in the discovery list."
-          onRetry={() => {
-            router.replace(appRoutes.customerHome.path);
-          }}
-          retryLabel="Back to Home"
-          title="Host unavailable"
-        />
-      );
-    }
-
-    if (phase.kind === 'idle') {
-      return (
-        <Card style={styles.preconnectCard}>
-          <Text style={styles.preconnectTitle}>Ready to call</Text>
-          <Text style={styles.preconnectBody}>
-            Start a voice request to {hostName}. Preflight checks happen before
-            any mock call intent is created.
-          </Text>
-          <Button
-            icon={Mic}
-            onPress={() => {
-              void beginPreconnect();
-            }}
-            testID="preconnect-start"
-            title="Start Voice Call"
-          />
-        </Card>
-      );
-    }
-
-    if (phase.kind === 'loading' || phase.kind === 'checking') {
-      return (
-        <Card style={styles.preconnectCard}>
-          <Text style={styles.preconnectTitle}>
-            {phase.kind === 'checking' ? phase.title : 'Preparing call'}
-          </Text>
-          <Text style={styles.preconnectBody}>
-            {phase.kind === 'checking' ? phase.body : phase.message}
-          </Text>
-          <StatusBadge label="preflight" tone="info" />
-        </Card>
-      );
-    }
-
-    if (phase.kind === 'microphone-explanation') {
-      return (
-        <Card style={styles.preconnectCard}>
-          <View style={styles.preconnectIcon}>
-            <Mic color={ui.color.text.inverse} size={28} />
-          </View>
-          <Text style={styles.preconnectTitle}>Allow microphone access</Text>
-          <Text style={styles.preconnectBody}>
-            Voice calls need microphone access only when you start a call.
-            Camera permission is still requested just-in-time for video.
-          </Text>
-          {phase.errorMessage === undefined ? null : (
-            <Text style={styles.preconnectError}>{phase.errorMessage}</Text>
-          )}
-          <Button
-            disabled={phase.requesting}
-            loading={phase.requesting}
-            onPress={() => {
-              void requestMicrophone();
-            }}
-            testID="request-microphone"
-            title="Continue"
-          />
-        </Card>
-      );
-    }
-
-    if (phase.kind === 'ringing' || phase.kind === 'accepted') {
-      return (
-        <Card style={styles.preconnectCard}>
-          <ConversationOrb
-            accessibilityLabel={`Ringing ${hostName}`}
-            state={phase.kind === 'accepted' ? 'connecting' : 'ringing'}
-            testID="preconnect-orb"
-          />
-          <Text style={styles.preconnectTitle}>
-            {phase.kind === 'accepted' ? 'Connecting voice' : 'Ringing host'}
-          </Text>
-          <Text style={styles.preconnectBody}>
-            {phase.kind === 'accepted'
-              ? `${hostName} accepted. Opening the voice call.`
-              : `Waiting for ${hostName} to answer. You can cancel before connection.`}
-          </Text>
-          <Text style={styles.preconnectMuted}>
-            No charge is shown or applied before a connected call.
-          </Text>
-        </Card>
-      );
-    }
-
-    if (phase.kind === 'insufficient-balance') {
-      return (
-        <Card style={styles.preconnectCard}>
-          <View style={styles.preconnectIcon}>
-            <IndianRupee color={ui.color.text.inverse} size={28} />
-          </View>
-          <Text style={styles.preconnectTitle}>Add money to continue</Text>
-          <Text style={styles.preconnectBody}>
-            Keep at least{' '}
-            {formatMoney({
-              amountPaise: phase.minimumRequiredBalancePaise,
-              currency: 'INR',
-            })}{' '}
-            available for three voice minutes. Add{' '}
-            {formatMoney({
-              amountPaise: phase.shortfallPaise,
-              currency: 'INR',
-            })}{' '}
-            to resume this call request.
-          </Text>
-          <Button
-            icon={IndianRupee}
-            onPress={addMoneyForCall}
-            testID="preconnect-add-money"
-            title="Add Money"
-          />
-        </Card>
-      );
-    }
-
-    if (phase.kind === 'account-blocked') {
-      return (
-        <Card style={styles.preconnectCard}>
-          <View style={styles.preconnectIcon}>
-            <ShieldAlert color={ui.color.text.inverse} size={28} />
-          </View>
-          <Text style={styles.preconnectTitle}>Calling unavailable</Text>
-          <Text style={styles.preconnectBody}>
-            {accountBlockCopy[phase.reason]}
-          </Text>
-          <Button
-            onPress={() => {
-              router.replace(appRoutes.customerHome.path);
-            }}
-            title="Back to Home"
-            variant="secondary"
-          />
-        </Card>
-      );
-    }
-
-    const copy =
-      phase.kind === 'connection-failed'
-        ? {
-            ...terminalPhaseCopy['connection-failed'],
-            body: phase.message,
-          }
-        : terminalPhaseCopy[phase.kind];
-
-    return (
-      <Card style={styles.preconnectCard}>
-        <View style={styles.preconnectIcon}>
-          <UserX color={ui.color.text.inverse} size={28} />
-        </View>
-        <Text style={styles.preconnectTitle}>{copy.title}</Text>
-        <Text style={styles.preconnectBody}>{copy.body}</Text>
-        {phase.kind === 'busy' || phase.kind === 'no-answer' ? (
-          <AlternativeHosts hosts={alternativeHosts} onCall={routeToHost} />
-        ) : null}
-        <View style={styles.preconnectActions}>
-          <Button
-            icon={RefreshCw}
-            onPress={retryCurrentHost}
-            title="Try Again"
-          />
-          <Button
-            onPress={() => {
-              router.replace(appRoutes.customerHome.path);
-            }}
-            title="Back to Home"
-            variant="secondary"
-          />
-        </View>
-      </Card>
-    );
-  };
-
-  const showCallingVisual =
-    phase.kind === 'accepted' ||
-    phase.kind === 'checking' ||
-    phase.kind === 'loading' ||
-    phase.kind === 'ringing';
-  const callingStatus =
-    phase.kind === 'accepted'
-      ? 'Connecting...'
-      : phase.kind === 'ringing'
-        ? 'Ringing...'
-        : 'Connecting...';
-
-  return (
-    <CallScreen
-      controls={
-        isCancellablePhase(phase) ? (
-          <View style={styles.controlsRow}>
-            <CallControlButton
-              accessibilityLabel="Cancel outgoing voice call"
-              icon={PhoneOff}
-              label="Cancel"
-              onPress={cancelOutgoing}
-              testID="preconnect-cancel"
-              tone="destructive"
-            />
-          </View>
-        ) : undefined
-      }
-      style={styles.preconnectSafeArea}
-      testID="outgoing-call-screen"
-    >
-      <LinearGradient
-        colors={[ui.color.call.backgroundStart, ui.color.call.backgroundEnd]}
-        end={{ x: 1, y: 1 }}
-        start={{ x: 0, y: 0 }}
-        style={StyleSheet.absoluteFill}
-      />
-      <View style={styles.preconnectContent}>
-        {showCallingVisual ? (
-          <View style={styles.outgoingReplica}>
-            <View style={styles.outgoingBrandBlock}>
-              <Text style={styles.outgoingLogo}>Connecto!</Text>
-              <Text style={styles.outgoingStatus}>{callingStatus}</Text>
-            </View>
-            <View style={styles.outgoingParticipant}>
-              <Animated.View style={avatarPulseStyle}>
-                <CallAvatar
-                  label={hostName}
-                  size={72}
-                  sourceUri={preconnectHostProfileImageUri}
-                  testID="preconnect-host-avatar"
-                  variant="host"
-                />
-              </Animated.View>
-              <Text accessibilityRole="header" style={styles.outgoingName}>
-                {hostName}
-              </Text>
-            </View>
-            <LottieIllustration
-              assetId="connectoCalling"
-              fallback={<Phone color={ui.color.text.inverse} size={52} />}
-              fallbackLabel="Calling animation"
-              style={styles.outgoingCallingAnimation}
-              testID="preconnect-calling-animation"
-            />
-            <View style={styles.outgoingParticipant}>
-              <CallAvatar
-                label={customerName}
-                size={72}
-                sourceUri={preconnectCustomerProfileImageUri}
-                testID="preconnect-customer-avatar"
-                variant="customer"
-              />
-              <Text style={styles.outgoingName}>You</Text>
-            </View>
-            <View style={styles.outgoingHeadphones}>
-              <Headphones color={ui.color.text.inverse} size={22} />
-              <Text style={styles.outgoingHeadphonesText}>
-                Use Headphones for Better Calling Experience
-              </Text>
-            </View>
-          </View>
-        ) : null}
-        {showCallingVisual ? null : (
-          <>
-            <Animated.View style={avatarPulseStyle}>
-              <CallAvatar
-                label={hostName}
-                size={72}
-                sourceUri={preconnectHostProfileImageUri}
-                testID="preconnect-host-avatar"
-                variant="host"
-              />
-            </Animated.View>
-            <View style={styles.preconnectHeader}>
-              <Text
-                accessibilityRole="header"
-                style={styles.preconnectHostName}
-              >
-                {hostName}
-              </Text>
-              <Text style={styles.preconnectHostMeta}>
-                {hostLanguage} · Voice call
-              </Text>
-              <Text style={styles.preconnectVideoNote}>
-                Video available after 3 connected minutes
-              </Text>
-              {selectedHost === undefined ? null : (
-                <Text style={styles.preconnectMutedInverse}>
-                  Minimum balance:{' '}
-                  {formatMoney({
-                    amountPaise: minimumVoiceBalancePaise(selectedHost),
-                    currency: 'INR',
-                  })}
-                </Text>
-              )}
-            </View>
-            {renderPhaseContent()}
-          </>
-        )}
-      </View>
-    </CallScreen>
-  );
-}
-
 export function VoiceCallScreen() {
+  const videoAllowed = usePolicyFeature('videoCalls');
   const [snapshot, setSnapshot] = useState(createVoiceSnapshot);
   const [videoUpgradePhase, setVideoUpgradePhase] = useState<VideoUpgradePhase>(
     initialVideoUpgradePhase,
@@ -1754,7 +653,8 @@ export function VoiceCallScreen() {
     remainingBalancePaise,
     (state === 'video' ? session.videoRate : session.voiceRate).amountPaise,
   );
-  const videoUpgradeReady = state === 'voice-eligible' || state === 'voice';
+  const videoUpgradeReady =
+    videoAllowed && (state === 'voice-eligible' || state === 'voice');
   const pendingUnlockCelebration =
     runtime !== null &&
     runtime.videoUnlockEmittedAtMs !== null &&
@@ -3299,8 +2199,8 @@ export function VoiceCallScreen() {
             callId: session.callId,
             connectedDurationMs,
             customerId: session.customerId,
-            hostId: session.hostId,
-            hostName: session.hostName,
+            reportedUserId: session.hostId,
+            reportedUserName: session.hostName,
             mediaMode: state === 'video' ? 'video' : 'voice',
             remainingBalancePaise,
             sessionId: session.id,
@@ -3493,25 +2393,7 @@ export function ReconnectingCallScreen() {
   );
 }
 
-export function CallSummaryScreen() {
-  useCameraSessionLifecycle(false);
-  return <PostCallSummaryScreen />;
-}
-
 const styles = StyleSheet.create({
-  activeCallAvatarWrap: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 253, 248, 0.9)',
-    borderColor: ui.color.brand.primary,
-    borderRadius: ui.radii.full,
-    borderWidth: 3,
-    height: 88,
-    justifyContent: 'center',
-    overflow: 'visible',
-    padding: 5,
-    position: 'absolute',
-    width: 88,
-  },
   activeCallContent: {
     flex: 1,
     gap: ui.spacing[3],
@@ -3559,14 +2441,6 @@ const styles = StyleSheet.create({
     fontFamily: ui.font.bold,
     fontSize: ui.type.headline.fontSize,
     lineHeight: ui.type.headline.lineHeight,
-    textAlign: 'center',
-  },
-  activeCallMeta: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-    opacity: 0.82,
     textAlign: 'center',
   },
   activeCallPortraitHalo: {
@@ -3617,9 +2491,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: ui.spacing[3],
   },
-  activeCallTrustRing: {
-    position: 'absolute',
-  },
   activeCallUnlockAnimation: {
     minHeight: 72,
     minWidth: 72,
@@ -3632,14 +2503,6 @@ const styles = StyleSheet.create({
   activeCallUnlockFallback: {
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  activeCallVideoNote: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-    opacity: 0.94,
-    textAlign: 'center',
   },
   activeCallVisualWrap: {
     alignItems: 'center',
@@ -3680,13 +2543,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: ui.spacing[3],
   },
-  activeMetricValue: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.headline.fontSize,
-    fontVariant: ['tabular-nums'],
-    lineHeight: ui.type.headline.lineHeight,
-  },
   activeMetricValueCompact: {
     color: ui.color.text.primary,
     fontFamily: ui.font.bold,
@@ -3719,29 +2575,6 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: ui.spacing[3],
   },
-  alternativeCopy: {
-    flex: 1,
-    gap: ui.spacing[1],
-  },
-  alternativeName: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-  },
-  alternativeRow: {
-    alignItems: 'center',
-    backgroundColor: ui.color.background.surface,
-    borderRadius: ui.radii.lg,
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-    minHeight: 64,
-    padding: ui.spacing[3],
-  },
-  alternativeStack: {
-    alignSelf: 'stretch',
-    gap: ui.spacing[3],
-  },
   body: {
     color: ui.color.text.secondary,
     fontFamily: ui.font.regular,
@@ -3760,13 +2593,6 @@ const styles = StyleSheet.create({
     height: '100%',
     width: '100%',
   },
-  cardEyebrow: {
-    color: ui.color.status.warning,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-    textTransform: 'uppercase',
-  },
   controlsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -3775,161 +2601,6 @@ const styles = StyleSheet.create({
   },
   endCallButton: {
     alignSelf: 'stretch',
-  },
-  outgoingBrandBlock: {
-    alignItems: 'center',
-    gap: ui.spacing[2],
-  },
-  outgoingCallingAnimation: {
-    height: 148,
-    width: 148,
-  },
-  outgoingHeadphones: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[2],
-    justifyContent: 'center',
-    paddingHorizontal: ui.spacing[3],
-  },
-  outgoingHeadphonesText: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-    textAlign: 'center',
-  },
-  outgoingLogo: {
-    color: ui.color.brand.primary,
-    fontFamily: ui.font.bold,
-    fontSize: 40,
-    lineHeight: 46,
-    textAlign: 'center',
-  },
-  outgoingName: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.title.fontSize,
-    lineHeight: ui.type.title.lineHeight,
-    textAlign: 'center',
-  },
-  outgoingParticipant: {
-    alignItems: 'center',
-    gap: ui.spacing[3],
-  },
-  outgoingReplica: {
-    alignItems: 'center',
-    alignSelf: 'stretch',
-    flex: 1,
-    gap: ui.spacing[4],
-    justifyContent: 'center',
-    paddingBottom: ui.spacing[8],
-  },
-  outgoingStatus: {
-    color: ui.color.status.success,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.title.fontSize,
-    lineHeight: ui.type.title.lineHeight,
-    textAlign: 'center',
-  },
-  preconnectActions: {
-    alignSelf: 'stretch',
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: ui.spacing[3],
-    justifyContent: 'center',
-  },
-  preconnectBody: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.regular,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-    textAlign: 'center',
-  },
-  preconnectCard: {
-    alignItems: 'center',
-    alignSelf: 'stretch',
-    gap: ui.spacing[4],
-  },
-  preconnectContent: {
-    alignItems: 'center',
-    flex: 1,
-    gap: ui.spacing[5],
-    justifyContent: 'center',
-    paddingHorizontal: ui.spacing[4],
-  },
-  preconnectError: {
-    color: ui.color.status.error,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-    textAlign: 'center',
-  },
-  preconnectEyebrow: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-    textTransform: 'uppercase',
-  },
-  preconnectHeader: {
-    alignItems: 'center',
-    gap: ui.spacing[2],
-  },
-  preconnectHostMeta: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-    opacity: 0.88,
-    textAlign: 'center',
-  },
-  preconnectHostName: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.headline.fontSize,
-    lineHeight: ui.type.headline.lineHeight,
-    textAlign: 'center',
-  },
-  preconnectIcon: {
-    alignItems: 'center',
-    backgroundColor: ui.color.brand.primary,
-    borderRadius: ui.radii.full,
-    height: 64,
-    justifyContent: 'center',
-    width: 64,
-  },
-  preconnectMuted: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.regular,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-    textAlign: 'center',
-  },
-  preconnectMutedInverse: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.regular,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-    opacity: 0.76,
-    textAlign: 'center',
-  },
-  preconnectSafeArea: {
-    backgroundColor: ui.color.call.backgroundEnd,
-  },
-  preconnectTitle: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.title.fontSize,
-    lineHeight: ui.type.title.lineHeight,
-    textAlign: 'center',
-  },
-  preconnectVideoNote: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-    opacity: 0.94,
-    textAlign: 'center',
   },
   videoUnlockBody: {
     color: ui.color.text.inverse,
@@ -4061,9 +2732,6 @@ const styles = StyleSheet.create({
     fontSize: ui.type.title.fontSize,
     lineHeight: ui.type.title.lineHeight,
   },
-  previewCard: {
-    gap: ui.spacing[3],
-  },
   reconnectCard: {
     gap: ui.spacing[3],
   },
@@ -4098,26 +2766,5 @@ const styles = StyleSheet.create({
     fontFamily: ui.font.bold,
     fontSize: ui.type.title.fontSize,
     lineHeight: ui.type.title.lineHeight,
-  },
-  summaryBadges: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: ui.spacing[2],
-  },
-  summaryContent: {
-    gap: ui.spacing[5],
-    paddingBottom: ui.spacing[8],
-  },
-  summaryHero: {
-    gap: ui.spacing[3],
-    marginTop: ui.spacing[4],
-  },
-  summaryNote: {
-    gap: ui.spacing[3],
-  },
-  summaryNoteHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[2],
   },
 });

@@ -14,18 +14,18 @@ import type {
 } from './active-call.models';
 import type { CallRuntimeConfig } from './call.preconnect';
 
-export const activeCallVideoUpgradeStatusSchema = z.enum([
+const activeCallVideoUpgradeStatusSchema = z.enum([
   'accepted',
   'failed',
   'pending',
   'rejected',
   'timeout',
 ]);
-export type ActiveCallVideoUpgradeStatus = z.infer<
+type ActiveCallVideoUpgradeStatus = z.infer<
   typeof activeCallVideoUpgradeStatusSchema
 >;
 
-export const activeCallVideoUpgradeSchema = z.object({
+const activeCallVideoUpgradeSchema = z.object({
   createdAtIso: z.iso.datetime(),
   id: z.string().min(1),
   rtcToken: z.string().min(1).nullable(),

@@ -1,7 +1,5 @@
-import { z } from 'zod';
-
 import type { Language } from '@connecto/domain';
-
+import type { HostAgreementIntent } from './host-agreement.api';
 import type {
   CustomerGender,
   CustomerOnboardingDraft,
@@ -25,35 +23,25 @@ export type MatchTagOption = {
   value: CustomerMatchTag;
 };
 
-export const onboardingPermissionKindSchema = z.enum([
-  'camera',
-  'location',
-  'microphone',
-  'notifications',
-]);
-export type OnboardingPermissionKind = z.infer<
-  typeof onboardingPermissionKindSchema
->;
+export type OnboardingPermissionKind =
+  'camera' | 'location' | 'microphone' | 'notifications';
 
-export const onboardingPermissionRequirementSchema = z.object({
-  body: z.string().min(1),
-  callout: z.string().min(1),
-  kind: onboardingPermissionKindSchema,
-  requestDuringOnboarding: z.boolean(),
-  title: z.string().min(1),
-});
-export type OnboardingPermissionRequirement = z.infer<
-  typeof onboardingPermissionRequirementSchema
->;
+export type OnboardingPermissionRequirement = {
+  body: string;
+  callout: string;
+  kind: OnboardingPermissionKind;
+  requestDuringOnboarding: boolean;
+  title: string;
+};
 
-export type CustomerOnboardingProfileResult = {
+type CustomerOnboardingProfileResult = {
   dateOfBirthInput: string;
   displayName: string;
   gender: CustomerGender;
   profileImage: CustomerOnboardingImageDraft | null;
 };
 
-export type CustomerOnboardingLanguageResult = {
+type CustomerOnboardingLanguageResult = {
   primaryLanguage: Language;
   secondaryLanguage: Language | null;
 };
@@ -75,7 +63,7 @@ export type CustomerOnboardingLocationPermissionResult = {
   status: Exclude<CustomerPermissionStatus, 'unknown'>;
 };
 
-export type HostVoiceVerificationResult = {
+type HostVoiceVerificationResult = {
   recordingUri: string;
   status: Extract<HostVoiceVerificationStatus, 'pending' | 'verified'>;
   submittedAtIso: string;
@@ -83,21 +71,21 @@ export type HostVoiceVerificationResult = {
   voiceIntroUrl: string;
 };
 
-export type HostVoiceVerificationApprovalResult = {
+type HostVoiceVerificationApprovalResult = {
   rejectionReason: string | null;
   reviewedAtIso: string | null;
   status: 'approved' | 'pending' | 'rejected';
 };
 
-export type HostAgreementSubmissionResult = {
+type HostAgreementSubmissionResult = {
   acceptedAtIso: string;
 };
 
-export type HostApplicationSubmissionResult = {
+type HostApplicationSubmissionResult = {
   submittedAtIso: string;
 };
 
-export type HostKycDocumentSubmissionResult = {
+type HostKycDocumentSubmissionResult = {
   submittedAtIso: string;
 };
 
@@ -113,6 +101,8 @@ export interface CustomerOnboardingAdapter {
   requestNotificationPermission(): Promise<CustomerOnboardingNotificationPermissionResult>;
   submitHostAgreement(input: {
     accepted: boolean;
+    intent?: HostAgreementIntent;
+    signal?: AbortSignal;
   }): Promise<HostAgreementSubmissionResult>;
   submitHostApplication(input: {
     categories: string[];
@@ -384,50 +374,6 @@ export const buildHostVoiceVerificationSentence = (
   return `Hello Connecto, my name is ${name}. I am ${ageText} from ${placeText}. I am new to Connecto. My tags are ${tags}. I can host in ${formatNaturalList(languageLabels)} and will keep every call respectful, safe, and genuine.`;
 };
 
-export const customerGenderOptions = [
-  {
-    description: 'Used for profile personalisation only.',
-    label: 'Female',
-    value: 'woman',
-  },
-  {
-    description: 'Used for profile personalisation only.',
-    label: 'Male',
-    value: 'man',
-  },
-  {
-    description: 'Used for profile personalisation only.',
-    label: 'Non-binary',
-    value: 'non-binary',
-  },
-  {
-    description: 'Optional. You can skip a specific gender label.',
-    label: 'Prefer not to say',
-    value: 'prefer-not-to-say',
-  },
-] as const satisfies readonly {
-  description: string;
-  label: string;
-  value: CustomerGender;
-}[];
-
-const normalizeDateDigits = (value: string) =>
-  value.replace(/\D/g, '').slice(0, 8);
-
-export const formatDateOfBirthInput = (value: string) => {
-  const digits = normalizeDateDigits(value);
-
-  if (digits.length <= 2) {
-    return digits;
-  }
-
-  if (digits.length <= 4) {
-    return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-  }
-
-  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
-};
-
 type ParsedDateParts = {
   day: number;
   month: number;
@@ -494,10 +440,14 @@ export const validateDateOfBirthInput = (
     return 'Date of birth cannot be in the future.';
   }
 
+  if ((calculateAgeFromDateOfBirthInput(value, referenceDate) ?? 0) < 18) {
+    return 'You must be at least 18 years old.';
+  }
+
   return null;
 };
 
-export const validateDisplayName = (value: string) => {
+const validateDisplayName = (value: string) => {
   const trimmed = value.trim();
 
   if (trimmed.length === 0) {
@@ -526,7 +476,7 @@ export const validateCustomerOnboardingProfileDraft = (
   gender: draft.gender === null ? 'Choose a gender option.' : null,
 });
 
-export const isCustomerOnboardingProfileComplete = (
+const isCustomerOnboardingProfileComplete = (
   draft: Pick<
     CustomerOnboardingDraft,
     'dateOfBirthInput' | 'displayName' | 'gender'
@@ -541,11 +491,11 @@ export const isCustomerOnboardingProfileComplete = (
   return Object.values(validation).every((value) => value === null);
 };
 
-export const isCustomerOnboardingLanguageComplete = (
+const isCustomerOnboardingLanguageComplete = (
   draft: Pick<CustomerOnboardingDraft, 'primaryLanguage'>,
 ) => draft.primaryLanguage !== null;
 
-export const isCustomerOnboardingMatchTagsComplete = (
+const isCustomerOnboardingMatchTagsComplete = (
   draft: Pick<CustomerOnboardingDraft, 'matchTags'>,
 ) => draft.matchTags.length > 0;
 
@@ -591,6 +541,13 @@ export const resolveCustomerOnboardingStep = (
   draft: CustomerOnboardingDraft,
   referenceDate: Date = new Date(),
 ): CustomerOnboardingStep => {
+  if (
+    draft.gender === 'woman' &&
+    draft.currentStep === 'hostApproval' &&
+    draft.hostApplicationSubmittedAtIso !== null
+  ) {
+    return 'hostApproval';
+  }
   if (!isCustomerOnboardingProfileComplete(draft, referenceDate)) {
     return 'profile';
   }

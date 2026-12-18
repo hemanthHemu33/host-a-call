@@ -1,3 +1,3 @@
-import { HostCallsScreen } from '@/features/data/MobileDataScreens';
+import { HostCallHistoryScreen } from '@/features/calls/HostCallHistoryScreens';
 
-export default HostCallsScreen;
+export default HostCallHistoryScreen;

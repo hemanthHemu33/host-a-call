@@ -1,4 +1,4 @@
-export type VideoUpgradeFailureStep = 'connection' | 'request';
+type VideoUpgradeFailureStep = 'connection' | 'request';
 
 export type VideoUpgradePhase =
   | { kind: 'awaiting-host'; requestedAtMs: number }

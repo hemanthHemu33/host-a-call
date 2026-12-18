@@ -1,16 +1,9 @@
 import { z } from 'zod';
-
 import { hostRankSchema, moneySchema, type Money } from '@connecto/domain';
 
-export const postCallHistoryFilterSchema = z.enum([
-  'all',
-  'voice-video',
-  'voice',
-  'failed',
-]);
-export type PostCallHistoryFilter = z.infer<typeof postCallHistoryFilterSchema>;
+export type PostCallHistoryFilter = 'all' | 'voice-video' | 'voice' | 'failed';
 
-export const postCallEndReasonSchema = z.enum([
+const postCallEndReasonSchema = z.enum([
   'balance-zero',
   'busy',
   'customer-ended',
@@ -26,25 +19,12 @@ export const postCallEndReasonSchema = z.enum([
 ]);
 export type PostCallEndReason = z.infer<typeof postCallEndReasonSchema>;
 
-export const postCallMediaSummarySchema = z.enum([
-  'failed',
-  'voice',
-  'voice-video',
-]);
+const postCallMediaSummarySchema = z.enum(['failed', 'voice', 'voice-video']);
 export type PostCallMediaSummary = z.infer<typeof postCallMediaSummarySchema>;
 
-export const postCallVerificationStateSchema = z.enum(['pending', 'verified']);
-export type PostCallVerificationState = z.infer<
-  typeof postCallVerificationStateSchema
->;
+const postCallVerificationStateSchema = z.enum(['pending', 'verified']);
 
-export const postCallFinalizationStatusSchema = z.enum([
-  'processing',
-  'finalized',
-]);
-export type PostCallFinalizationStatus = z.infer<
-  typeof postCallFinalizationStatusSchema
->;
+const postCallFinalizationStatusSchema = z.enum(['processing', 'finalized']);
 
 export const postCallRatingTagSchema = z.enum([
   'billing-confusing',
@@ -58,7 +38,7 @@ export const postCallRatingTagSchema = z.enum([
 ]);
 export type PostCallRatingTag = z.infer<typeof postCallRatingTagSchema>;
 
-export const postCallIssueCategorySchema = z.enum([
+const postCallIssueCategorySchema = z.enum([
   'audio-quality',
   'billing',
   'host-behaviour',
@@ -68,7 +48,7 @@ export const postCallIssueCategorySchema = z.enum([
 ]);
 export type PostCallIssueCategory = z.infer<typeof postCallIssueCategorySchema>;
 
-export const postCallEvidenceMetadataSchema = z.object({
+const postCallEvidenceMetadataSchema = z.object({
   attachmentId: z.string().min(1),
   capturedAtIso: z.iso.datetime(),
   fileName: z.string().min(1),
@@ -80,7 +60,7 @@ export type PostCallEvidenceMetadata = z.infer<
   typeof postCallEvidenceMetadataSchema
 >;
 
-export const postCallRatingSchema = z.object({
+const postCallRatingSchema = z.object({
   comment: z.string(),
   submittedAtIso: z.iso.datetime(),
   tags: postCallRatingTagSchema.array(),
@@ -88,15 +68,14 @@ export const postCallRatingSchema = z.object({
 });
 export type PostCallRating = z.infer<typeof postCallRatingSchema>;
 
-export const postCallPriceSnapshotSchema = z.object({
+const postCallPriceSnapshotSchema = z.object({
   capturedAtIso: z.iso.datetime(),
   minimumCharge: moneySchema,
   videoRate: moneySchema,
   voiceRate: moneySchema,
 });
-export type PostCallPriceSnapshot = z.infer<typeof postCallPriceSnapshotSchema>;
 
-export const postCallChargeBreakdownSchema = z.object({
+const postCallChargeBreakdownSchema = z.object({
   estimatedTotal: moneySchema,
   estimatedVideo: moneySchema,
   estimatedVoice: moneySchema,
@@ -137,15 +116,12 @@ export const postCallRecordSchema = z.object({
 });
 export type PostCallRecord = z.infer<typeof postCallRecordSchema>;
 
-export const postCallSupportTicketStatusSchema = z.enum([
+const postCallSupportTicketStatusSchema = z.enum([
   'closed',
   'open',
   'waiting-on-support',
   'waiting-on-user',
 ]);
-export type PostCallSupportTicketStatus = z.infer<
-  typeof postCallSupportTicketStatusSchema
->;
 
 export const postCallSupportTicketSchema = z.object({
   category: postCallIssueCategorySchema,
@@ -177,11 +153,6 @@ const currencyFormatter = new Intl.NumberFormat('en-IN', {
   style: 'currency',
 });
 
-const dateTimeFormatter = new Intl.DateTimeFormat('en-IN', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-});
-
 const clampNonNegativeWhole = (value: number) => Math.max(0, Math.round(value));
 
 export const createInrMoney = (amountPaise: number): Money =>
@@ -192,9 +163,6 @@ export const createInrMoney = (amountPaise: number): Money =>
 
 export const formatPostCallCurrency = (money: Money) =>
   currencyFormatter.format(money.amountPaise / 100);
-
-export const formatPostCallDateTime = (iso: string) =>
-  dateTimeFormatter.format(new Date(iso));
 
 export const formatPostCallDuration = (seconds: number) => {
   const normalized = Math.max(0, Math.floor(seconds));
@@ -224,37 +192,6 @@ export const resolvePostCallRatingTagLabel = (tag: PostCallRatingTag) =>
     respectful: 'Respectful',
     'technical-issue': 'Technical issue',
   })[tag];
-
-export const resolvePostCallIssueCategoryLabel = (
-  category: PostCallIssueCategory,
-) =>
-  ({
-    'audio-quality': 'Audio quality',
-    billing: 'Billing',
-    'host-behaviour': 'Host behaviour',
-    safety: 'Safety',
-    technical: 'Technical',
-    'video-quality': 'Video quality',
-  })[category];
-
-export const resolvePostCallEndReasonLabel = (reason: PostCallEndReason) =>
-  ({
-    'balance-zero': 'Balance exhausted',
-    busy: 'Host busy',
-    'customer-ended': 'Customer ended',
-    'host-ended': 'Host ended',
-    'insufficient-balance': 'Insufficient balance',
-    manual: 'Ended manually',
-    'network-failed': 'Connection failed',
-    'no-answer': 'No answer',
-    'reconnect-timeout': 'Reconnect timeout',
-    rejected: 'Rejected',
-    'report-submit-end': 'Reported and ended',
-    'system-ended': 'System ended',
-  })[reason];
-
-export const isConnectedPostCall = (record: PostCallRecord) =>
-  record.connectedDurationSeconds > 0;
 
 export const applyPostCallHistoryFilter = (
   records: readonly PostCallRecord[],

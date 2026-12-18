@@ -6,14 +6,14 @@ import type {
   SamvadSession,
 } from './api';
 
-export type SamvadOtpChallenge = SamvadOtpReservation & {
+type SamvadOtpChallenge = SamvadOtpReservation & {
   invalidAttempts: number;
   phoneNumber: string;
   resendCount: number;
   sentAtMs: number;
 };
 
-export type SamvadOnboardingDraft = {
+type SamvadOnboardingDraft = {
   displayName: string;
   gender: 'FEMALE' | 'MALE' | null;
   languages: string[];
@@ -22,7 +22,7 @@ export type SamvadOnboardingDraft = {
   voiceRecordingUri: string | null;
 };
 
-export const initialSamvadOnboardingDraft: SamvadOnboardingDraft = {
+const initialSamvadOnboardingDraft: SamvadOnboardingDraft = {
   displayName: '',
   gender: null,
   languages: [],

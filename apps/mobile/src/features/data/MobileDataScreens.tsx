@@ -1,59 +1,56 @@
+import { HostEarningsBreakdown } from '@/features/finance/HostEarningsBreakdown';
+import {
+  isProfileMutationCancelled,
+  requestProfileForAccount,
+  requestProfileWithSession,
+} from '@/features/auth/profile-request';
+import { newRequestKey as newWithdrawalRequestKey } from '@/utils/request-key';
+import { useFocusedQueryRefresh } from '@/data/focused-query';
 import {
   useQuery,
   useMutation,
   useQueryClient,
   type UseQueryResult,
 } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import {
-  Bell,
-  Calendar,
   Check,
   ChevronRight,
-  Clock3,
-  Edit3,
   Gift,
   IndianRupee,
   Landmark,
   Languages,
   MapPin,
+  Calendar,
+  Edit3,
+  Plus,
   Phone,
   PhoneIncoming,
-  Plus,
-  RefreshCw,
   Settings,
   ShieldCheck,
   Smartphone,
   Star,
-  Timer,
   UserRound,
   Wallet,
 } from 'lucide-react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   Animated,
+  Alert,
   Easing,
   Pressable,
   StyleSheet,
   Text,
   View,
-  type PressableProps,
 } from 'react-native';
-
 import {
   normalizeApiError,
-  queryKeys,
-  type CompletedCallRecord,
-  type Host,
-  type HostDashboard,
-  type HostSummary,
+  languageSchema,
   type Money,
-  type Report,
   type Withdrawal,
 } from '@connecto/domain';
-
-import { getCustomerAvatarOptionsForGender } from '@/assets/avatars/customer-avatars';
-import { invalidateDomainQueries } from '@/data/query-client';
+import { replaceAppRoute } from '@/navigation/typed-navigation';
 import {
   KeyboardScreen,
   ScrollScreen,
@@ -67,41 +64,66 @@ import {
   AppHeader,
   BackHeader,
   SectionHeader,
-  WalletHeader,
 } from '@/components/ui/navigation';
 import {
   Avatar,
-  CallHistoryRow,
   Card,
   EmptyState,
   ErrorState,
-  HostCard,
   ListRow,
-  MetricCard,
   RankBadge,
   Skeleton,
   StatusBadge,
-  TransactionRow,
-  WalletCard,
 } from '@/components/ui/surfaces';
 import { ui } from '@/components/ui/theme';
 import type { IconComponent } from '@/components/ui/types';
 import { appRoutes } from '@/navigation/routes';
-import { frontendServices } from '@/services/adapters';
-
+import { mobileRuntimeConfig } from '@/config/runtime';
+import { useAuthStore } from '@/store/auth.store';
+import {
+  useProfileMutationScope,
+  useProfileFormSession,
+  type ProfileMutationTask,
+} from '@/features/auth/profile-mutation-scope';
+import {
+  getSamvadHostProfile,
+  SamvadApiError,
+  getSamvadHostPayoutMethods,
+  addSamvadHostPendingBank,
+  removeSamvadHostUnverifiedBank,
+  setSamvadHostPrimaryBank,
+  saveSamvadHostPendingUpi,
+  verifySamvadHostBank,
+  refreshSamvadHostBankVerification,
+  verifySamvadHostUpi,
+  refreshSamvadHostUpiVerification,
+  updateSamvadHostProfile,
+  type SamvadHostProfileResponse,
+} from '@/features/auth/samvad-auth.api';
+import { getCustomerAvatarOptionsForGender } from '@/assets/avatars/customer-avatars';
+import { getSafetyReports } from '@/features/safety/safety.api';
+import {
+  getLiveHostDashboard,
+  getLiveHostLeaderboard,
+  setLiveHostPresence,
+  type HostLeaderboardItem,
+} from '@/features/calls/voice-call.api';
+import { useLiveCallStore } from '@/features/calls/voice-call.state';
+import { useHaptics } from '@/motion/MotionProvider';
+import { requestHostWithdrawal } from '@/features/finance/host-finance.api';
+import { HostWithdrawalReviewSheet } from '@/features/finance/HostWithdrawalReviewSheet';
+import { getHostRank } from '@/features/ranking/host-rank.api';
+import {
+  clearHostWithdrawalIntent,
+  readHostWithdrawalIntent,
+  saveHostWithdrawalIntent,
+  type HostWithdrawalIntent,
+} from '@/features/finance/host-withdrawal-intent';
 import {
   formatMoney,
-  mobileDataIds,
-  useCustomerProfileQuery,
+  hostEarningsKey,
+  hostWithdrawalsKey,
   useEarningsQuery,
-  useHostCallsQuery,
-  useHostDashboardQuery,
-  useHostProfileQuery,
-  useHostsQuery,
-  useNotificationsQuery,
-  useReportsQuery,
-  useTransactionsQuery,
-  useWalletQuery,
   useWithdrawalsQuery,
 } from './mobileDataHooks';
 
@@ -110,7 +132,10 @@ type QueryBoundaryProps<T> = {
   emptyMessage?: string;
   emptyTitle?: string;
   isEmpty?: (data: T) => boolean;
-  query: UseQueryResult<T>;
+  query: Pick<
+    UseQueryResult<T>,
+    'data' | 'error' | 'isError' | 'isPending' | 'refetch'
+  >;
 };
 
 function QueryBoundary<T>({
@@ -184,112 +209,18 @@ function DataScreenFrame({
   );
 }
 
-function mutationButtonProps(mutation: { isPending: boolean }): Pick<
-  PressableProps,
-  'disabled'
-> & {
-  loading: boolean;
-} {
-  return {
-    disabled: mutation.isPending,
-    loading: mutation.isPending,
-  };
-}
-
 const oneLineDate = (iso: string) => iso.slice(0, 10);
 
-function CallRows({ calls }: { calls: CompletedCallRecord[] }) {
-  return (
-    <View style={styles.stack}>
-      {calls.map((call) => (
-        <CallHistoryRow
-          description={`${call.mediaMode} call with ${call.host.displayName}, ${String(
-            call.timerSnapshot.billableSeconds,
-          )} billable seconds`}
-          key={call.id}
-          meta={formatMoney(call.finalCharge)}
-          title={oneLineDate(call.endedAtIso)}
-        />
-      ))}
-    </View>
-  );
-}
+const hostLevelRank = {
+  STARTER: 'bronze',
+  ACTIVE: 'silver',
+  PRO: 'gold',
+  EXPERT: 'platinum',
+  ELITE: 'diamond',
+} as const;
 
-const hostDashboardLeaderboardLimit = 5;
-const recentHostCallsForDashboardLimit = 10;
-
-const formatAvailabilityLabel = (
-  availability: HostDashboard['host']['availability'],
-) => (availability === 'online' ? 'ONLINE' : 'OFFLINE');
-
-const sumCallCharges = (calls: CompletedCallRecord[]) => {
-  const currency = calls[0]?.finalCharge.currency ?? 'INR';
-  const amountPaise = calls.reduce(
-    (total, call) => total + call.finalCharge.amountPaise,
-    0,
-  );
-
-  return formatMoney({ amountPaise, currency });
-};
-
-type HostEarningsLeaderboardItem = {
-  earnings: Money;
-  host: HostSummary;
-  position: number;
-};
-
-const estimateHostSummaryEarnings = (host: HostSummary): Money => {
-  const blendedRatePaise = Math.round(
-    host.voiceRate.amountPaise * 0.72 + host.videoRate.amountPaise * 0.28,
-  );
-
-  return {
-    amountPaise: host.completedCalls * blendedRatePaise,
-    currency: host.voiceRate.currency,
-  };
-};
-
-const buildHostEarningsLeaderboard = (
-  hosts: HostSummary[],
-): HostEarningsLeaderboardItem[] =>
-  hosts
-    .map((host) => ({
-      earnings: estimateHostSummaryEarnings(host),
-      host,
-    }))
-    .sort(
-      (left, right) => right.earnings.amountPaise - left.earnings.amountPaise,
-    )
-    .map((item, index) => ({
-      ...item,
-      position: index + 1,
-    }));
-
-const formatVerificationLabel = (
-  status: HostDashboard['host']['verificationStatus'],
-) =>
-  status
-    .split('-')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
-
-const getVerificationTone = (
-  status: HostDashboard['host']['verificationStatus'],
-): 'error' | 'info' | 'success' | 'warning' => {
-  if (status === 'verified') {
-    return 'success';
-  }
-
-  if (status === 'rejected' || status === 'suspended') {
-    return 'error';
-  }
-
-  if (status === 'changes-requested' || status === 'under-review') {
-    return 'warning';
-  }
-
-  return 'info';
-};
+const formatHostEarnings = (amountPaise: number) =>
+  formatMoney({ amountPaise, currency: 'INR' });
 
 function HostDashboardWordmark() {
   return (
@@ -455,12 +386,8 @@ function HostDashboardMetricTile({
   );
 }
 
-function HostDashboardLeaderboardRow({
-  item,
-}: {
-  item: HostEarningsLeaderboardItem;
-}) {
-  const { earnings, host, position } = item;
+function HostDashboardLeaderboardRow({ item }: { item: HostLeaderboardItem }) {
+  const { position } = item;
 
   return (
     <Card style={styles.hostLeaderboardRow} variant="strong">
@@ -470,11 +397,11 @@ function HostDashboardLeaderboardRow({
         </Text>
       </View>
       <Avatar
-        label={host.displayName}
+        label={item.displayName}
         size="sm"
-        {...(host.profileImageUri === undefined
+        {...(item.avatarUrl.length === 0
           ? {}
-          : { source: { uri: host.profileImageUri } })}
+          : { source: { uri: item.avatarUrl } })}
       />
       <View style={styles.flex}>
         <View style={styles.hostLeaderboardNameRow}>
@@ -484,12 +411,13 @@ function HostDashboardLeaderboardRow({
             numberOfLines={1}
             style={styles.hostLeaderboardName}
           >
-            {host.displayName}
+            {item.displayName}
           </Text>
-          <RankBadge rank={host.rank} />
+          <RankBadge label={item.level} rank={hostLevelRank[item.level]} />
         </View>
         <Text style={styles.hostLeaderboardMeta}>
-          {String(host.completedCalls)} calls · {host.language}
+          {String(item.callsCompleted)} calls
+          {item.language ? ` · ${item.language}` : ''}
         </Text>
       </View>
       <View style={styles.hostLeaderboardEarnings}>
@@ -499,7 +427,7 @@ function HostDashboardLeaderboardRow({
           numberOfLines={1}
           style={styles.hostLeaderboardAmount}
         >
-          {formatMoney(earnings)}
+          {formatHostEarnings(item.earningsPaise)}
         </Text>
         <Text style={styles.hostLeaderboardCaption}>Earnings</Text>
       </View>
@@ -510,7 +438,7 @@ function HostDashboardLeaderboardRow({
 function HostDashboardCurrentPositionCard({
   item,
 }: {
-  item: HostEarningsLeaderboardItem;
+  item: HostLeaderboardItem;
 }) {
   return (
     <Card style={styles.hostLeaderboardCurrentPositionCard} variant="strong">
@@ -525,14 +453,14 @@ function HostDashboardCurrentPositionCard({
         </Text>
         <View style={styles.hostLeaderboardNameRow}>
           <Text numberOfLines={1} style={styles.hostLeaderboardName}>
-            {item.host.displayName}
+            {item.displayName}
           </Text>
-          <RankBadge rank={item.host.rank} />
+          <RankBadge label={item.level} rank={hostLevelRank[item.level]} />
         </View>
       </View>
       <View style={styles.hostLeaderboardEarnings}>
         <Text style={styles.hostLeaderboardAmount}>
-          {formatMoney(item.earnings)}
+          {formatHostEarnings(item.earningsPaise)}
         </Text>
         <Text style={styles.hostLeaderboardCaption}>Earnings</Text>
       </View>
@@ -540,238 +468,10 @@ function HostDashboardCurrentPositionCard({
   );
 }
 
-const hostWithdrawalQuickAmounts = [50, 100, 200, 300] as const;
-const hostWithdrawalMinimumPaise = 5000;
-const hostWithdrawalDefaultRupees = '100';
-const hostFastWithdrawalDefaultUpiId = 'anjali@upi';
-const hostVoiceCallRateLabel = 'INR 10/min';
-const hostVideoCallRateLabel = 'INR 15/min';
+const hostWithdrawalQuickAmounts = [500, 1000, 2000, 5000] as const;
+const hostWithdrawalMinimumPaise = 50000;
+const hostWithdrawalDefaultRupees = '500';
 const hostUpiIdPattern = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9.-]{2,64}$/;
-const hostAvatarOptions = getCustomerAvatarOptionsForGender('woman');
-const recentHostCallsLimit = 8;
-
-type HostRecentCallCardItem = {
-  customerName: string;
-  dateLabel: string;
-  durationLabel: string;
-  earnedAmountLabel: string;
-  id: string;
-  modeLabel: string;
-  timeLabel: string;
-};
-
-const formatHostRecentCallDuration = (seconds: number) => {
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-
-  if (minutes === 0) {
-    return `${String(remainingSeconds)} sec`;
-  }
-
-  if (remainingSeconds === 0) {
-    return `${String(minutes)} min`;
-  }
-
-  return `${String(minutes)} min ${String(remainingSeconds).padStart(2, '0')} sec`;
-};
-
-const formatHostRecentCallDateTime = (iso: string) => {
-  const date = new Date(iso);
-  const day = new Intl.DateTimeFormat('en-IN', {
-    day: 'numeric',
-    month: 'short',
-  }).format(date);
-  const time = new Intl.DateTimeFormat('en-IN', {
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date);
-
-  return { dateLabel: day, timeLabel: time };
-};
-
-const formatHostRecentCallAmount = (money: Money) =>
-  new Intl.NumberFormat('en-IN', {
-    maximumFractionDigits: 0,
-  }).format(money.amountPaise / 100);
-
-const formatHostNotifyTime = (iso: string) =>
-  new Intl.DateTimeFormat('en-IN', {
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(iso));
-
-const hostRecentCallSamples: readonly HostRecentCallCardItem[] = [
-  {
-    customerName: 'Hemanth',
-    dateLabel: '03 Aug',
-    durationLabel: '3 min 12 sec',
-    earnedAmountLabel: '32',
-    id: 'sample-host-recent-1',
-    modeLabel: 'Voice call',
-    timeLabel: '8:45 pm',
-  },
-  {
-    customerName: 'Kavya',
-    dateLabel: '03 Aug',
-    durationLabel: '6 min 20 sec',
-    earnedAmountLabel: '54',
-    id: 'sample-host-recent-2',
-    modeLabel: 'Video call',
-    timeLabel: '6:10 pm',
-  },
-  {
-    customerName: 'Rohit',
-    dateLabel: '02 Aug',
-    durationLabel: '2 min 44 sec',
-    earnedAmountLabel: '24',
-    id: 'sample-host-recent-3',
-    modeLabel: 'Voice call',
-    timeLabel: '9:30 pm',
-  },
-  {
-    customerName: 'Meghana',
-    dateLabel: '02 Aug',
-    durationLabel: '4 min 08 sec',
-    earnedAmountLabel: '41',
-    id: 'sample-host-recent-4',
-    modeLabel: 'Voice call',
-    timeLabel: '7:05 pm',
-  },
-  {
-    customerName: 'Aarav',
-    dateLabel: '01 Aug',
-    durationLabel: '5 min 16 sec',
-    earnedAmountLabel: '62',
-    id: 'sample-host-recent-5',
-    modeLabel: 'Video call',
-    timeLabel: '10:25 pm',
-  },
-];
-
-const buildHostRecentCalls = (
-  calls: CompletedCallRecord[],
-): HostRecentCallCardItem[] => {
-  const realCalls = calls.slice(0, recentHostCallsLimit).map((call) => ({
-    customerName: call.customer.displayName,
-    ...formatHostRecentCallDateTime(call.endedAtIso),
-    durationLabel: formatHostRecentCallDuration(
-      call.timerSnapshot.connectedSeconds,
-    ),
-    earnedAmountLabel: formatHostRecentCallAmount(call.finalCharge),
-    id: call.id,
-    modeLabel: call.mediaMode === 'video' ? 'Video call' : 'Voice call',
-  }));
-  const sampleCount = Math.max(0, recentHostCallsLimit - realCalls.length);
-
-  return [...realCalls, ...hostRecentCallSamples.slice(0, sampleCount)].slice(
-    0,
-    recentHostCallsLimit,
-  );
-};
-
-function HostRecentCallCard({
-  call,
-  notifiedAtLabel,
-  onNotify,
-}: {
-  call: HostRecentCallCardItem;
-  notifiedAtLabel: string | undefined;
-  onNotify: () => void;
-}) {
-  return (
-    <Card style={styles.hostRecentCallCard} variant="strong">
-      <View style={styles.hostRecentCallHeader}>
-        <View style={styles.hostRecentCallIdentity}>
-          <Avatar label={call.customerName} size="md" />
-          <View style={styles.hostRecentCallCopy}>
-            <Text numberOfLines={1} style={styles.hostRecentCallName}>
-              {call.customerName}
-            </Text>
-            <View style={styles.hostRecentCallModeBadge}>
-              <Text style={styles.hostRecentCallModeText}>
-                {call.modeLabel}
-              </Text>
-            </View>
-          </View>
-        </View>
-        <View style={styles.hostRecentCallEarnings}>
-          <IndianRupee
-            color={ui.color.brand.primary}
-            size={15}
-            strokeWidth={2.6}
-          />
-          <Text style={styles.hostRecentCallEarningsText}>
-            {call.earnedAmountLabel}
-          </Text>
-        </View>
-      </View>
-
-      <View style={styles.hostRecentCallMetaGrid}>
-        <View style={styles.hostRecentCallMetaTile}>
-          <Calendar
-            color={ui.color.brand.primary}
-            size={16}
-            strokeWidth={2.4}
-          />
-          <View style={styles.hostRecentCallMetaCopy}>
-            <Text style={styles.hostRecentCallMetaLabel}>Date</Text>
-            <Text numberOfLines={1} style={styles.hostRecentCallMetaValue}>
-              {call.dateLabel}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.hostRecentCallMetaTile}>
-          <Clock3 color={ui.color.brand.primary} size={16} strokeWidth={2.4} />
-          <View style={styles.hostRecentCallMetaCopy}>
-            <Text style={styles.hostRecentCallMetaLabel}>Time</Text>
-            <Text numberOfLines={1} style={styles.hostRecentCallMetaValue}>
-              {call.timeLabel}
-            </Text>
-          </View>
-        </View>
-        <View
-          style={[
-            styles.hostRecentCallMetaTile,
-            styles.hostRecentCallMetaTileDuration,
-          ]}
-        >
-          <Timer color={ui.color.brand.primary} size={16} strokeWidth={2.4} />
-          <View style={styles.hostRecentCallMetaCopy}>
-            <Text style={styles.hostRecentCallMetaLabel}>Duration</Text>
-            <Text
-              adjustsFontSizeToFit
-              minimumFontScale={0.76}
-              numberOfLines={1}
-              style={styles.hostRecentCallMetaValue}
-            >
-              {call.durationLabel}
-            </Text>
-          </View>
-        </View>
-      </View>
-
-      {notifiedAtLabel === undefined ? (
-        <Button
-          icon={Bell}
-          onPress={onNotify}
-          style={styles.hostRecentCallNotifyButton}
-          testID={`host-recent-notify-${call.id}`}
-          title="Notify user"
-          variant="tonal"
-        />
-      ) : (
-        <View style={styles.hostRecentCallNotifiedState}>
-          <Bell color={ui.color.brand.primary} size={16} strokeWidth={2.4} />
-          <Text style={styles.hostRecentCallNotifiedText}>
-            Notified at {notifiedAtLabel}
-          </Text>
-        </View>
-      )}
-    </Card>
-  );
-}
-const hostDefaultAvatarUri =
-  hostAvatarOptions[0]?.uri ?? 'asset://connecto/customer-avatar/female/01';
 
 type HostWithdrawalAmountValidation =
   { kind: 'invalid'; message: string } | { kind: 'valid'; money: Money };
@@ -784,113 +484,156 @@ type HostPayoutAccount = {
   id: string;
   ifsc: string;
   primary: boolean;
-};
-
-type HostProfileDetail = {
-  Icon: IconComponent;
-  label: string;
-  value: string;
-};
-
-type HostProfileEditDraft = {
-  displayName: string;
-  profileImageUri: string;
+  status:
+    'PENDING_VERIFICATION' | 'VERIFYING' | 'VERIFIED' | 'VERIFICATION_FAILED';
+  verificationSubmitted?: boolean;
 };
 
 const readParam = (value: string | string[] | undefined) =>
   Array.isArray(value) ? value[0] : value;
-
 const hostBankAccountAddRoute = (returnTo: string) => ({
   params: { returnTo },
   pathname: appRoutes.hostBankAccountAdd.path,
 });
 
-const initialHostPayoutAccounts: HostPayoutAccount[] = [
-  {
-    accountNumberLast4: '4821',
-    bankName: 'HDFC Bank',
-    holderName: 'Anjali Sharma',
-    id: 'host-payout-bank-1',
-    ifsc: 'HDFC0004218',
-    primary: true,
-  },
-  {
-    accountNumberLast4: '9074',
-    bankName: 'ICICI Bank',
-    holderName: 'Anjali Sharma',
-    id: 'host-payout-bank-2',
-    ifsc: 'ICIC0001122',
-    primary: false,
-  },
-];
+const hostPayoutAccountsQueryKey = (sessionId: string | null) =>
+  ['host', sessionId ?? 'signed-out', 'payout-accounts'] as const;
 
-const hostPayoutAccountsQueryKey = [
-  'host',
-  mobileDataIds.hostId,
-  'payout-accounts',
-] as const;
+const hostPayoutQueryOptions = (
+  owner: ReturnType<typeof useProfileFormSession>,
+) => ({
+  enabled:
+    owner.userId !== null &&
+    owner.role === 'host' &&
+    mobileRuntimeConfig.providerMode !== 'mock',
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    requestProfileWithSession(
+      { userId: owner.userId ?? '', role: 'host', version: owner.version },
+      (token, requestSignal) =>
+        getSamvadHostPayoutMethods(token, requestSignal),
+      signal,
+    ),
+  queryKey: hostPayoutAccountsQueryKey(owner.userId),
+  staleTime: 15_000,
+  retry: false,
+});
 
-const useHostPayoutAccountsQuery = () =>
-  useQuery({
-    initialData: initialHostPayoutAccounts,
-    queryFn: () => initialHostPayoutAccounts,
-    queryKey: hostPayoutAccountsQueryKey,
-    staleTime: Infinity,
+const useHostPayoutMethodsQuery = () =>
+  useQuery(hostPayoutQueryOptions(useProfileFormSession()));
+
+const useHostPayoutAccountsQuery = () => {
+  return useQuery({
+    ...hostPayoutQueryOptions(useProfileFormSession()),
+    select: (result) => result.banks,
   });
+};
 
-const withPrimaryHostPayoutAccount = (
-  accounts: HostPayoutAccount[],
-  primaryId: string,
+function useHostPayoutAction<T>(
+  scope: ReturnType<typeof useProfileMutationScope>,
+  operation: (input: T, token: string, signal: AbortSignal) => Promise<unknown>,
+  options: {
+    profile?: boolean;
+    onSuccess?: () => void;
+    onSettled?: () => void;
+    cleanup?: (input: T) => void;
+  } = {},
+) {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    retry: false,
+    gcTime: 0,
+    mutationFn: ({ input, task }: { input: T; task: ProfileMutationTask }) =>
+      task.request((token, signal) => operation(input, token, signal)),
+    onSuccess: (_data, { task }) => {
+      task.assertCurrent();
+      options.onSuccess?.();
+    },
+    onSettled: async (_data, _error, { input, task }) => {
+      try {
+        if (task.isCurrent()) {
+          options.onSettled?.();
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: hostPayoutAccountsQueryKey(task.userId),
+            }),
+            ...(options.profile
+              ? [
+                  queryClient.invalidateQueries({
+                    queryKey: hostProfileKey(task.userId),
+                  }),
+                ]
+              : []),
+          ]);
+        }
+      } finally {
+        options.cleanup?.(input);
+        task.finish();
+      }
+    },
+  });
+  return {
+    isPending: mutation.isPending,
+    isError: mutation.isError && !isProfileMutationCancelled(mutation.error),
+    error: mutation.error,
+    submit: (input: T) => {
+      const task = scope.begin();
+      if (task) mutation.mutate({ input, task });
+    },
+  };
+}
+
+const useRemoveHostBankMutation = (
+  scope: ReturnType<typeof useProfileMutationScope>,
 ) =>
-  accounts.map((account) => ({
-    ...account,
-    primary: account.id === primaryId,
-  }));
+  useHostPayoutAction(scope, (id: string, token, signal) =>
+    removeSamvadHostUnverifiedBank(token, id, signal),
+  );
 
-const addHostPayoutAccount = ({
-  account,
-  accounts,
-  makePrimary,
-}: {
-  account: HostPayoutAccount;
-  accounts: HostPayoutAccount[];
-  makePrimary: boolean;
-}) => [
-  ...accounts.map((existing) => ({
-    ...existing,
-    primary: makePrimary ? false : existing.primary,
-  })),
-  account,
-];
+const confirmRemoveHostBank = (
+  account: HostPayoutAccount,
+  remove: (id: string) => void,
+) => {
+  let selected = false;
+  Alert.alert(
+    'Remove bank account?',
+    `Remove ${account.bankName} ending ${account.accountNumberLast4}? Existing withdrawal requests will keep their saved payout destination.`,
+    [
+      {
+        text: 'Cancel',
+        style: 'cancel',
+        onPress: () => {
+          selected = true;
+        },
+      },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => {
+          if (selected) return;
+          selected = true;
+          remove(account.id);
+        },
+      },
+    ],
+    {
+      cancelable: true,
+      onDismiss: () => {
+        selected = true;
+      },
+    },
+  );
+};
 
 const createInrMoney = (amountPaise: number): Money => ({
   amountPaise: Math.max(0, Math.trunc(amountPaise)),
   currency: 'INR',
 });
 
-const parseHostUpiId = (value: string) => {
-  const normalized = value.trim();
-
-  if (normalized.length === 0) {
-    return {
-      kind: 'invalid' as const,
-      message: 'Enter a UPI ID for fast withdrawal.',
-    };
-  }
-
-  if (!hostUpiIdPattern.test(normalized)) {
-    return {
-      kind: 'invalid' as const,
-      message: 'Enter a valid UPI ID, for example name@bank.',
-    };
-  }
-
-  return { kind: 'valid' as const, upiId: normalized };
-};
-
 const parseHostWithdrawalAmount = (
   value: string,
   available: Money | undefined,
+  minimumPaise = hostWithdrawalMinimumPaise,
+  maximumPaise = 1_000_000,
 ): HostWithdrawalAmountValidation => {
   const normalized = value.trim().replace(/[,\s]/g, '');
 
@@ -917,12 +660,19 @@ const parseHostWithdrawalAmount = (
     };
   }
 
-  if (amountPaise < hostWithdrawalMinimumPaise) {
+  if (amountPaise < minimumPaise) {
     return {
       kind: 'invalid',
       message: `Minimum withdrawal is ${formatMoney(
-        createInrMoney(hostWithdrawalMinimumPaise),
+        createInrMoney(minimumPaise),
       )}.`,
+    };
+  }
+
+  if (amountPaise > maximumPaise) {
+    return {
+      kind: 'invalid',
+      message: `Maximum withdrawal is ${formatMoney(createInrMoney(maximumPaise))}.`,
     };
   }
 
@@ -1013,10 +763,16 @@ function HostPayoutAccountCard({
   account,
   compact = false,
   onMakePrimary,
+  onVerify,
+  onRefresh,
+  onRemove,
 }: {
   account: HostPayoutAccount;
   compact?: boolean;
   onMakePrimary?: (accountId: string) => void;
+  onVerify?: (accountId: string) => void;
+  onRefresh?: (accountId: string) => void;
+  onRemove?: (accountId: string) => void;
 }) {
   return (
     <Card
@@ -1078,6 +834,48 @@ function HostPayoutAccountCard({
           {account.holderName} - Account ending {account.accountNumberLast4}
         </Text>
         <Text style={styles.hostWithdrawalHelper}>IFSC {account.ifsc}</Text>
+        <Text style={styles.hostWithdrawalHelper}>
+          {account.status === 'VERIFIED'
+            ? 'Verified for withdrawals'
+            : account.status === 'VERIFICATION_FAILED'
+              ? 'Verification failed · check the details'
+              : account.status === 'VERIFYING'
+                ? 'Verification in progress · unavailable for withdrawals'
+                : 'Pending verification · unavailable for withdrawals'}
+        </Text>
+        {!compact && (onVerify || onRefresh || onRemove) ? (
+          <View style={styles.actionRow}>
+            {onVerify &&
+            account.status === 'PENDING_VERIFICATION' &&
+            !account.verificationSubmitted ? (
+              <Button
+                title="Verify bank"
+                variant="secondary"
+                onPress={() => {
+                  onVerify(account.id);
+                }}
+              />
+            ) : null}
+            {onRefresh && account.status !== 'VERIFIED' ? (
+              <Button
+                title="Check status"
+                variant="secondary"
+                onPress={() => {
+                  onRefresh(account.id);
+                }}
+              />
+            ) : null}
+            {onRemove && account.status !== 'VERIFYING' ? (
+              <Button
+                title="Remove"
+                variant="secondary"
+                onPress={() => {
+                  onRemove(account.id);
+                }}
+              />
+            ) : null}
+          </View>
+        ) : null}
       </View>
     </Card>
   );
@@ -1155,29 +953,32 @@ function HostWithdrawalPayoutCard({
   accounts,
   method,
   onMethodChange,
-  onUpiIdChange,
-  upiErrorText,
   upiId,
+  upiVerified,
 }: {
   accounts: HostPayoutAccount[];
   method: HostWithdrawalPayoutMethod;
   onMethodChange: (method: HostWithdrawalPayoutMethod) => void;
-  onUpiIdChange: (value: string) => void;
-  upiErrorText?: string;
   upiId: string;
+  upiVerified: boolean;
 }) {
-  const primaryAccount =
-    accounts.find((account) => account.primary) ?? accounts[0];
+  const selectedAccount =
+    accounts.find(
+      (account) => account.primary && account.status === 'VERIFIED',
+    ) ??
+    accounts.find((account) => account.status === 'VERIFIED') ??
+    accounts.find((account) => account.primary) ??
+    accounts[0];
 
   return (
     <View style={styles.hostWithdrawalPayoutSection}>
       <SectionHeader
-        subtitle="Use UPI for fast withdrawal or send it to a saved bank account."
+        subtitle="Choose a verified UPI ID or bank account."
         title="Payout method"
       />
       <HostWithdrawalPayoutMethodOption
         Icon={Smartphone}
-        description="Fastest route after backend review."
+        description="Send to your verified UPI ID."
         label="Fast UPI"
         method="upi"
         onPress={onMethodChange}
@@ -1185,11 +986,14 @@ function HostWithdrawalPayoutCard({
       />
       {method === 'upi' ? (
         <TextField
-          {...(upiErrorText === undefined ? {} : { errorText: upiErrorText })}
-          helperText="We will send the approved withdrawal to this UPI ID."
+          editable={false}
+          helperText={
+            upiVerified
+              ? 'Verified UPI payout method.'
+              : 'Verify this UPI ID in Profile before withdrawing.'
+          }
           inputMode="email"
           label="UPI ID"
-          onChangeText={onUpiIdChange}
           placeholder="name@bank"
           testID="host-withdrawal-upi-id"
           value={upiId}
@@ -1198,514 +1002,94 @@ function HostWithdrawalPayoutCard({
       <HostWithdrawalPayoutMethodOption
         Icon={Landmark}
         description={
-          primaryAccount === undefined
+          selectedAccount === undefined
             ? 'Add a bank account from profile.'
-            : `Primary bank account ending ${primaryAccount.accountNumberLast4}.`
+            : `${selectedAccount.status === 'VERIFIED' ? 'Verified' : 'Pending'} bank account ending ${selectedAccount.accountNumberLast4}.`
         }
         label="Bank account"
         method="bank"
         onPress={onMethodChange}
         selected={method === 'bank'}
       />
-      {primaryAccount === undefined ? null : (
-        <HostPayoutAccountCard account={primaryAccount} compact />
+      {selectedAccount === undefined ? null : (
+        <HostPayoutAccountCard account={selectedAccount} compact />
       )}
       <Text style={styles.hostWithdrawalHelper}>
-        Requests are reviewed before processing. UPI withdrawals usually settle
-        faster after approval.
+        Withdrawal status is updated after provider processing.
       </Text>
     </View>
   );
 }
 
-function HostProfileDetailRow({ detail }: { detail: HostProfileDetail }) {
-  const Icon = detail.Icon;
-
-  return (
-    <Card style={styles.hostProfileDetailCard} variant="strong">
-      <View style={styles.hostProfileDetailIcon}>
-        <Icon color={ui.color.brand.primary} size={21} />
-      </View>
-      <View style={styles.flex}>
-        <Text style={styles.hostProfileDetailLabel}>{detail.label}</Text>
-        <Text style={styles.hostProfileDetailValue}>{detail.value}</Text>
-      </View>
-    </Card>
-  );
-}
-
-function HostProfileEditForm({
-  accounts,
-  draft,
-  onAddBankAccount,
-  onDraftChange,
-  onMakePrimary,
+function HostWithdrawalHistoryRow({
+  withdrawal,
+  onPress,
 }: {
-  accounts: HostPayoutAccount[];
-  draft: HostProfileEditDraft;
-  onAddBankAccount: () => void;
-  onDraftChange: (draft: HostProfileEditDraft) => void;
-  onMakePrimary: (accountId: string) => void;
+  withdrawal: Withdrawal;
+  onPress: () => void;
 }) {
-  const { readableContentWidth } = useResponsiveLayout();
-  const [primaryLanguage, setPrimaryLanguage] = useState('Telugu');
-  const [secondaryLanguage, setSecondaryLanguage] = useState('English');
-  const [city, setCity] = useState('Hyderabad');
-  const [upiId, setUpiId] = useState(hostFastWithdrawalDefaultUpiId);
-  const avatarOptionWidth = Math.floor(
-    (readableContentWidth - ui.spacing[5] * 2 - ui.spacing[3] * 2) / 3,
-  );
-  const profileAvatarSize = Math.min(
-    160,
-    Math.max(128, Math.round(readableContentWidth * 0.38)),
-  );
-  const avatarOptionSize = Math.min(
-    88,
-    Math.max(72, avatarOptionWidth - ui.spacing[2] * 2),
-  );
-
   return (
-    <View style={styles.hostProfileEditStack}>
-      <Card style={styles.hostProfileEditSection} variant="strong">
-        <View style={styles.hostProfileEditSectionHeader}>
-          <Text style={styles.hostProfileEditSectionTitle}>
-            Personal details
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`View withdrawal ${formatMoney(withdrawal.amount)}, ${withdrawalStatusLabel(withdrawal.status)}`}
+      onPress={onPress}
+      testID={`host-withdrawal-${withdrawal.id}`}
+    >
+      <Card style={styles.hostWithdrawalHistoryCard} variant="strong">
+        <View style={styles.hostWithdrawalIconBubble}>
+          <IndianRupee color={ui.color.brand.primary} size={22} />
+        </View>
+        <View style={styles.flex}>
+          <Text style={styles.hostWithdrawalHistoryTitle}>
+            {formatMoney(withdrawal.amount)}
           </Text>
-          <Text style={styles.hostProfileEditSectionSubtitle}>
-            Public profile details customers see before starting a call.
+          <Text style={styles.hostWithdrawalHistoryMeta}>
+            Requested {oneLineDate(withdrawal.requestedAtIso)}
           </Text>
         </View>
-
-        <View style={styles.hostAvatarEditRow}>
-          <Avatar
-            label={draft.displayName}
-            size={profileAvatarSize}
-            source={{ uri: draft.profileImageUri }}
-          />
-          <View style={styles.flex}>
-            <Text style={styles.hostProfileSpotlightTitle}>Profile avatar</Text>
-            <Text style={styles.hostProfileSpotlightBody}>
-              Choose the avatar shown on dashboard, search, and profile.
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.hostAvatarPresetGrid}>
-          {hostAvatarOptions.map((avatar) => {
-            const selected = draft.profileImageUri === avatar.uri;
-
-            return (
-              <Pressable
-                accessibilityLabel={`Use ${avatar.label} avatar`}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                key={avatar.uri}
-                onPress={() => {
-                  onDraftChange({
-                    ...draft,
-                    profileImageUri: avatar.uri,
-                  });
-                }}
-                style={({ pressed }) => [
-                  styles.hostAvatarPresetButton,
-                  {
-                    minHeight: avatarOptionSize + 42,
-                    width: avatarOptionWidth,
-                  },
-                  selected ? styles.hostAvatarPresetButtonSelected : null,
-                  pressed ? styles.pressed : null,
-                ]}
-                testID={`host-profile-avatar-${avatar.gender}-${avatar.id}`}
-              >
-                <Avatar
-                  label={draft.displayName}
-                  size={avatarOptionSize}
-                  source={{ uri: avatar.uri }}
-                />
-                <Text
-                  style={[
-                    styles.hostAvatarPresetLabel,
-                    selected ? styles.hostAvatarPresetLabelSelected : null,
-                  ]}
-                >
-                  {avatar.id}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <TextField
-          label="Display name"
-          onChangeText={(value) => {
-            onDraftChange({
-              ...draft,
-              displayName: value,
-            });
-          }}
-          placeholder="Name shown to customers"
-          value={draft.displayName}
-        />
-        <TextField
-          label="Primary language"
-          onChangeText={setPrimaryLanguage}
-          placeholder="Primary language"
-          value={primaryLanguage}
-        />
-        <TextField
-          label="Secondary language"
-          onChangeText={setSecondaryLanguage}
-          placeholder="Secondary language"
-          value={secondaryLanguage}
-        />
-        <TextField
-          label="City"
-          onChangeText={setCity}
-          placeholder="Current city"
-          value={city}
+        <StatusBadge
+          label={withdrawalStatusLabel(withdrawal.status)}
+          tone={withdrawalStatusTone(withdrawal.status)}
         />
       </Card>
-
-      <Card style={styles.hostProfileEditSection} variant="strong">
-        <View style={styles.hostProfileEditSectionHeader}>
-          <Text style={styles.hostProfileEditSectionTitle}>
-            Banking details
-          </Text>
-          <Text style={styles.hostProfileEditSectionSubtitle}>
-            Keep UPI and up to 2 bank accounts ready for withdrawal review.
-          </Text>
-        </View>
-        <TextField
-          autoCapitalize="none"
-          inputMode="email"
-          label="Fast withdrawal UPI ID"
-          onChangeText={setUpiId}
-          placeholder="name@bank"
-          value={upiId}
-        />
-        <View style={styles.hostProfileBankStack}>
-          {accounts.map((account) => (
-            <HostPayoutAccountCard
-              account={account}
-              key={account.id}
-              onMakePrimary={onMakePrimary}
-            />
-          ))}
-        </View>
-        <Button
-          icon={Plus}
-          onPress={onAddBankAccount}
-          testID="host-add-bank-account"
-          title="Add bank account"
-          variant="secondary"
-        />
-      </Card>
-    </View>
-  );
-}
-
-function HostWithdrawalHistoryRow({ withdrawal }: { withdrawal: Withdrawal }) {
-  return (
-    <Card style={styles.hostWithdrawalHistoryCard} variant="strong">
-      <View style={styles.hostWithdrawalIconBubble}>
-        <IndianRupee color={ui.color.brand.primary} size={22} />
-      </View>
-      <View style={styles.flex}>
-        <Text style={styles.hostWithdrawalHistoryTitle}>
-          {formatMoney(withdrawal.amount)}
-        </Text>
-        <Text style={styles.hostWithdrawalHistoryMeta}>
-          Requested {oneLineDate(withdrawal.requestedAtIso)}
-        </Text>
-      </View>
-      <StatusBadge
-        label={withdrawalStatusLabel(withdrawal.status)}
-        tone={withdrawalStatusTone(withdrawal.status)}
-      />
-    </Card>
-  );
-}
-
-export function CustomerHomeScreen() {
-  const router = useRouter();
-  const hosts = useHostsQuery();
-  const wallet = useWalletQuery();
-
-  return (
-    <DataScreenFrame
-      subtitle="Hosts and wallet state come from frontendServices."
-      testID="customer-home-data-screen"
-      title="Find a host"
-    >
-      <QueryBoundary query={wallet}>
-        {(walletData) => (
-          <WalletCard
-            balance={formatMoney(walletData.balance)}
-            onPress={() => {
-              router.push(appRoutes.customerAddMoney.path);
-            }}
-          />
-        )}
-      </QueryBoundary>
-
-      <SectionHeader
-        actionLabel="Filters"
-        onAction={() => {
-          router.push(appRoutes.customerFilters.path);
-        }}
-        subtitle="Mock mode supports empty, offline, and partial-data scenarios."
-        title="Available hosts"
-      />
-      <QueryBoundary
-        emptyMessage="Switch host availability in developer scenarios."
-        emptyTitle="No hosts available"
-        isEmpty={(data) => data.length === 0}
-        query={hosts}
-      >
-        {(hostList) => (
-          <View style={styles.stack}>
-            {hostList.map((host) => (
-              <HostCard
-                key={host.id}
-                language={host.language}
-                name={host.displayName}
-                rank={host.rank}
-                rate="Rs 10/min"
-                status={host.availability}
-              />
-            ))}
-          </View>
-        )}
-      </QueryBoundary>
-    </DataScreenFrame>
-  );
-}
-
-export function CustomerWalletScreen() {
-  const router = useRouter();
-  const wallet = useWalletQuery();
-  const transactions = useTransactionsQuery();
-
-  return (
-    <DataScreenFrame
-      subtitle="Balance and ledger are cached through TanStack Query."
-      testID="customer-wallet-data-screen"
-      title="Wallet"
-    >
-      <QueryBoundary query={wallet}>
-        {(walletData) => (
-          <WalletHeader
-            balance={formatMoney(walletData.balance)}
-            onPress={() => {
-              router.push(appRoutes.customerAddMoney.path);
-            }}
-          />
-        )}
-      </QueryBoundary>
-
-      <SectionHeader title="Transactions" />
-      <QueryBoundary
-        emptyTitle="No transactions"
-        isEmpty={(data) => data.length === 0}
-        query={transactions}
-      >
-        {(items) => (
-          <View style={styles.stack}>
-            {items.map((transaction) => (
-              <TransactionRow
-                description={`${transaction.type} · ${oneLineDate(
-                  transaction.occurredAtIso,
-                )}`}
-                key={transaction.id}
-                meta={formatMoney(transaction.amount)}
-                title={transaction.referenceId}
-              />
-            ))}
-          </View>
-        )}
-      </QueryBoundary>
-    </DataScreenFrame>
-  );
-}
-
-export function CustomerProfileScreen() {
-  const profile = useCustomerProfileQuery();
-  const notifications = useNotificationsQuery();
-
-  return (
-    <DataScreenFrame
-      subtitle="Profile and notifications are service-backed."
-      testID="customer-profile-data-screen"
-      title="Profile"
-    >
-      <QueryBoundary query={profile}>
-        {(customer) => (
-          <Card style={styles.profileCard}>
-            <Avatar
-              label={customer.displayName}
-              size="lg"
-              {...(customer.profileImageUri === undefined
-                ? {}
-                : { source: { uri: customer.profileImageUri } })}
-            />
-            <View style={styles.flex}>
-              <Text style={styles.title}>{customer.displayName}</Text>
-              <Text style={styles.body}>
-                Languages: {customer.preferredLanguages.join(', ')}
-              </Text>
-              {customer.gender === undefined ? null : (
-                <Text style={styles.body}>Gender: {customer.gender}</Text>
-              )}
-              {customer.dateOfBirthIso === undefined ? null : (
-                <Text style={styles.body}>
-                  Date of birth: {customer.dateOfBirthIso}
-                </Text>
-              )}
-              <Text style={styles.body}>
-                Notifications: {customer.notificationPermission}
-              </Text>
-              <StatusBadge
-                label={customer.ageConfirmed ? 'age confirmed' : 'age pending'}
-                tone={customer.ageConfirmed ? 'success' : 'warning'}
-              />
-            </View>
-          </Card>
-        )}
-      </QueryBoundary>
-
-      <SectionHeader title="Notifications" />
-      <QueryBoundary
-        emptyTitle="No notifications"
-        isEmpty={(data) => data.length === 0}
-        query={notifications}
-      >
-        {(items) => (
-          <View style={styles.stack}>
-            {items.map((notification) => (
-              <ListRow
-                description={notification.body}
-                icon={Bell}
-                key={notification.id}
-                meta={oneLineDate(notification.createdAtIso)}
-                title={notification.title}
-              />
-            ))}
-          </View>
-        )}
-      </QueryBoundary>
-    </DataScreenFrame>
-  );
-}
-
-export function CustomerAddMoneyScreen() {
-  const queryClient = useQueryClient();
-  const payment = useMutation({
-    mutationFn: () =>
-      frontendServices.payment.createPayment({
-        amount: { amountPaise: 25000, currency: 'INR' },
-        customerId: mobileDataIds.customerId,
-      }),
-    onSuccess: async () => {
-      await invalidateDomainQueries(queryClient, 'payment');
-    },
-  });
-
-  return (
-    <DataScreenFrame
-      subtitle="Payment creation is mocked through the payment service."
-      testID="customer-add-money-data-screen"
-      title="Add money"
-    >
-      <MetricCard label="Top-up amount" value="₹250" />
-      <Button
-        {...mutationButtonProps(payment)}
-        icon={IndianRupee}
-        onPress={() => {
-          payment.mutate();
-        }}
-        title="Create payment order"
-      />
-      {payment.isError ? (
-        <Banner
-          message={normalizeApiError(payment.error).message}
-          title="Payment failed"
-          tone="error"
-        />
-      ) : null}
-      {payment.data === undefined ? null : (
-        <Card style={styles.stack}>
-          <Text style={styles.title}>Order {payment.data.providerOrderId}</Text>
-          <StatusBadge label={payment.data.status} tone="info" />
-        </Card>
-      )}
-    </DataScreenFrame>
-  );
-}
-
-export function CustomerPaymentStatesScreen() {
-  const queryClient = useQueryClient();
-  const payment = useMutation({
-    mutationFn: () =>
-      frontendServices.payment.verifyPayment({
-        paymentId: mobileDataIds.paymentId,
-      }),
-    onSuccess: async () => {
-      await invalidateDomainQueries(queryClient, 'payment');
-    },
-  });
-
-  return (
-    <DataScreenFrame
-      subtitle="Switch payment result from developer scenarios."
-      testID="customer-payment-states-data-screen"
-      title="Payment result"
-    >
-      <Button
-        {...mutationButtonProps(payment)}
-        onPress={() => {
-          payment.mutate();
-        }}
-        title="Verify latest payment"
-      />
-      {payment.isError ? (
-        <Banner
-          message={normalizeApiError(payment.error).message}
-          title="Verification failed"
-          tone="error"
-        />
-      ) : null}
-      {payment.data === undefined ? (
-        <EmptyState
-          message="Run verification to load the current mock result."
-          title="Awaiting payment result"
-        />
-      ) : (
-        <Card style={styles.stack}>
-          <Text style={styles.title}>{formatMoney(payment.data.amount)}</Text>
-          <StatusBadge
-            label={payment.data.status}
-            tone={payment.data.status === 'success' ? 'success' : 'warning'}
-          />
-        </Card>
-      )}
-    </DataScreenFrame>
+    </Pressable>
   );
 }
 
 export function HostDashboardScreen() {
   const router = useRouter();
+  const haptics = useHaptics();
   const queryClient = useQueryClient();
-  const dashboard = useHostDashboardQuery();
-  const hostCalls = useHostCallsQuery();
-  const hosts = useHostsQuery();
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const incoming = useLiveCallStore((state) => state.active);
+  const signalingConnected = useLiveCallStore(
+    (state) => state.signalingConnected,
+  );
+  const dashboard = useQuery({
+    enabled: sessionId !== null,
+    queryKey: ['live-host-dashboard', sessionId],
+    queryFn: ({ signal }) => getLiveHostDashboard(signal),
+    refetchInterval: 30_000,
+  });
+  const profile = useLiveHostProfile(
+    dashboard.data?.host.avatarUrl === undefined,
+  );
+  const leaderboard = useQuery({
+    enabled: sessionId !== null && dashboard.isSuccess,
+    queryKey: ['live-host-leaderboard', sessionId, 'host'],
+    queryFn: ({ signal }) => getLiveHostLeaderboard(signal),
+    refetchInterval: 5 * 60_000,
+  });
   const updateAvailability = useMutation({
-    mutationFn: (availability: HostDashboard['host']['availability']) =>
-      frontendServices.host.updateAvailability({
-        availability,
-        hostId: mobileDataIds.hostId,
-      }),
+    mutationFn: setLiveHostPresence,
     onSuccess: async () => {
-      await invalidateDomainQueries(queryClient, 'host');
+      await queryClient.invalidateQueries({
+        queryKey: ['live-host-dashboard', sessionId],
+      });
+      haptics.success();
+    },
+    onError: () => {
+      haptics.reject();
     },
   });
 
@@ -1728,15 +1112,9 @@ export function HostDashboardScreen() {
 
       <QueryBoundary query={dashboard}>
         {(data) => {
-          const online = data.host.availability === 'online';
-          const recentCalls = (hostCalls.data ?? []).slice(
-            0,
-            recentHostCallsForDashboardLimit,
-          );
-          const todayEarnings =
-            recentCalls.length > 0
-              ? sumCallCharges(recentCalls)
-              : formatMoney(data.earnings.weekToDate);
+          const online = data.host.presence !== 'OFFLINE';
+          const avatarUrl =
+            data.host.avatarUrl ?? profile.data?.profile.avatarUrl ?? '';
 
           return (
             <View style={styles.hostDashboardStack}>
@@ -1745,20 +1123,24 @@ export function HostDashboardScreen() {
                   <Avatar
                     label={data.host.displayName}
                     size="lg"
-                    {...(data.host.profileImageUri === undefined
+                    {...(avatarUrl.length === 0
                       ? {}
-                      : { source: { uri: data.host.profileImageUri } })}
+                      : { source: { uri: avatarUrl } })}
                   />
                   <View style={styles.hostAvailabilityControl}>
                     <HostAvailabilityToggle
-                      disabled={updateAvailability.isPending}
+                      disabled={
+                        updateAvailability.isPending ||
+                        data.host.presence === 'BUSY' ||
+                        (!signalingConnected && !online)
+                      }
                       onPress={() => {
-                        updateAvailability.mutate(online ? 'paused' : 'online');
+                        updateAvailability.mutate(!online);
                       }}
                       online={online}
                     />
                     <Text style={styles.hostAvailabilityText}>
-                      {formatAvailabilityLabel(data.host.availability)}
+                      {data.host.presence}
                     </Text>
                   </View>
                 </View>
@@ -1767,38 +1149,75 @@ export function HostDashboardScreen() {
                   <Text numberOfLines={1} style={styles.hostWelcomeText}>
                     Welcome Back {data.host.displayName}
                   </Text>
-                  <RankBadge rank={data.host.rank} />
+                  <Pressable
+                    accessibilityLabel="View my level and ranking rules"
+                    accessibilityRole="button"
+                    hitSlop={ui.hitSlop}
+                    onPress={() => {
+                      router.push(appRoutes.hostRankDetails.path);
+                    }}
+                  >
+                    <RankBadge
+                      label={data.host.currentLevel}
+                      rank={hostLevelRank[data.host.currentLevel]}
+                    />
+                  </Pressable>
                 </View>
               </Card>
 
-              <Card style={styles.hostIncomingCallCard} variant="strong">
-                <View style={styles.hostIncomingCallRow}>
-                  <View style={styles.hostIncomingCallIcon}>
-                    <PhoneIncoming color={ui.color.brand.primary} size={24} />
-                  </View>
-                  <View style={styles.flex}>
-                    <Text style={styles.hostIncomingCallTitle}>
-                      Incoming voice call
-                    </Text>
-                    <Text style={styles.hostIncomingCallMeta}>
-                      Hemanth - Telugu - {hostVoiceCallRateLabel}
-                    </Text>
-                  </View>
-                </View>
-                <Button
-                  icon={PhoneIncoming}
-                  onPress={() => {
-                    router.push(appRoutes.callIncoming.path);
-                  }}
-                  testID="host-dashboard-open-incoming-call"
-                  title="Open call"
+              {updateAvailability.isError ? (
+                <Banner
+                  title="Could not update availability"
+                  message={normalizeApiError(updateAvailability.error).message}
+                  tone="error"
                 />
-              </Card>
+              ) : null}
+              {!signalingConnected ? (
+                <Banner
+                  title="Calls are disconnected"
+                  message="Check your connection. You may not receive calls until it reconnects."
+                  tone="warning"
+                />
+              ) : null}
+
+              {incoming?.state === 'RINGING' ? (
+                <Card style={styles.hostIncomingCallCard} variant="strong">
+                  <View style={styles.hostIncomingCallRow}>
+                    <View style={styles.hostIncomingCallIcon}>
+                      <PhoneIncoming color={ui.color.brand.primary} size={24} />
+                    </View>
+                    <View style={styles.flex}>
+                      <Text style={styles.hostIncomingCallTitle}>
+                        Incoming voice call
+                      </Text>
+                      <Text style={styles.hostIncomingCallMeta}>
+                        {[
+                          incoming.peerDisplayName ?? 'Caller',
+                          incoming.peerLanguage,
+                          incoming.voiceRatePaise === undefined
+                            ? null
+                            : `${formatHostEarnings(incoming.voiceRatePaise)}/min`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    </View>
+                  </View>
+                  <Button
+                    icon={PhoneIncoming}
+                    onPress={() => {
+                      router.push(appRoutes.callIncoming.path);
+                    }}
+                    testID="host-dashboard-open-incoming-call"
+                    title="Open call"
+                  />
+                </Card>
+              ) : null}
 
               <View style={styles.hostDashboardMetricRow}>
                 <HostDashboardMetricTile
                   label="Today Earnings"
-                  value={todayEarnings}
+                  value={formatHostEarnings(data.today.earningsPaise)}
                 />
                 <HostDashboardMetricTile
                   actionAccessibilityLabel="Open total earnings details"
@@ -1806,35 +1225,46 @@ export function HostDashboardScreen() {
                   onPress={() => {
                     router.push(appRoutes.hostEarnings.path);
                   }}
-                  value={formatMoney(data.earnings.lifetime)}
+                  value={formatHostEarnings(data.wallet.lifetimeEarnedPaise)}
                 />
               </View>
 
               <View style={styles.hostRecentSection}>
                 <SectionHeader
-                  subtitle="Other hosts ranked by mock earning totals."
+                  actionLabel="View ranks"
+                  onAction={() => {
+                    router.push(appRoutes.hostLeaderboard.path);
+                  }}
+                  subtitle="Hosts ranked by lifetime earnings."
                   title="Host Earnings Leaderboard"
                 />
                 <QueryBoundary
                   emptyMessage="Other host earnings will appear here."
                   emptyTitle="No leaderboard yet"
-                  isEmpty={(items) =>
-                    buildHostEarningsLeaderboard(items).length === 0
+                  isEmpty={(result) =>
+                    result.items.length === 0 && result.currentHost === null
                   }
-                  query={hosts}
+                  query={leaderboard}
                 >
-                  {(items) => {
-                    const leaderboard = buildHostEarningsLeaderboard(items);
-                    const currentHostItem = leaderboard.find(
-                      (item) => item.host.id === data.host.id,
+                  {(result) => {
+                    const currentHostItem =
+                      result.currentHost ??
+                      result.items.find((item) => item.id === data.host.id) ??
+                      null;
+                    const otherHosts = result.items.filter(
+                      (item) => item.id !== data.host.id,
                     );
-                    const otherHosts = leaderboard
-                      .filter((item) => item.host.id !== data.host.id)
-                      .slice(0, hostDashboardLeaderboardLimit);
 
                     return (
                       <View style={styles.hostLeaderboardList}>
-                        {currentHostItem === undefined ? null : (
+                        {currentHostItem === null ? (
+                          <Banner
+                            title="Not ranked yet"
+                            message="Complete your first earning call to join the leaderboard."
+                            tone="info"
+                          />
+                        ) : null}
+                        {currentHostItem === null ? null : (
                           <HostDashboardCurrentPositionCard
                             item={currentHostItem}
                           />
@@ -1842,7 +1272,7 @@ export function HostDashboardScreen() {
                         {otherHosts.map((item) => (
                           <HostDashboardLeaderboardRow
                             item={item}
-                            key={item.host.id}
+                            key={item.id}
                           />
                         ))}
                       </View>
@@ -1858,99 +1288,9 @@ export function HostDashboardScreen() {
   );
 }
 
-export function HostRecentScreen() {
-  const router = useRouter();
-  const hostCalls = useHostCallsQuery();
-  const [notifiedAtByCallId, setNotifiedAtByCallId] = useState<
-    Record<string, string>
-  >({});
-
-  return (
-    <ScrollScreen
-      bottomContentInset={floatingTabBarBaseContentInset}
-      contentStyle={styles.hostRecentCallsContent}
-      testID="host-recent-data-screen"
-    >
-      <View style={styles.hostRecentCallsHeader}>
-        <View style={styles.flex}>
-          <Text accessibilityRole="header" style={styles.hostRecentCallsTitle}>
-            Recent
-          </Text>
-        </View>
-        <HostHeaderIconButton
-          accessibilityLabel="Open settings"
-          icon={Settings}
-          onPress={() => {
-            router.push(appRoutes.hostSettings.path);
-          }}
-        />
-      </View>
-
-      <QueryBoundary
-        emptyMessage="Recent callers will appear here after completed calls."
-        emptyTitle="No recent callers yet"
-        isEmpty={(items) => items.length === 0}
-        query={hostCalls}
-      >
-        {(items) => {
-          const recentCalls = buildHostRecentCalls(items);
-
-          return (
-            <View style={styles.hostRecentCallsStack}>
-              <View style={styles.hostRecentCallList}>
-                {recentCalls.map((call) => (
-                  <HostRecentCallCard
-                    call={call}
-                    key={call.id}
-                    notifiedAtLabel={notifiedAtByCallId[call.id]}
-                    onNotify={() => {
-                      setNotifiedAtByCallId((current) => {
-                        if (current[call.id] !== undefined) {
-                          return current;
-                        }
-
-                        return {
-                          ...current,
-                          [call.id]: formatHostNotifyTime(
-                            new Date().toISOString(),
-                          ),
-                        };
-                      });
-                    }}
-                  />
-                ))}
-              </View>
-            </View>
-          );
-        }}
-      </QueryBoundary>
-    </ScrollScreen>
-  );
-}
-
-export function HostCallsScreen() {
-  const calls = useHostCallsQuery();
-
-  return (
-    <DataScreenFrame
-      reserveFloatingTab
-      subtitle="Host call history uses the shared call service."
-      testID="host-calls-data-screen"
-      title="Host calls"
-    >
-      <QueryBoundary
-        emptyTitle="No host calls"
-        isEmpty={(data) => data.length === 0}
-        query={calls}
-      >
-        {(items) => <CallRows calls={items} />}
-      </QueryBoundary>
-    </DataScreenFrame>
-  );
-}
-
 export function HostEarningsScreen() {
   const router = useRouter();
+  const haptics = useHaptics();
   const earnings = useEarningsQuery();
   const withdrawals = useWithdrawalsQuery();
 
@@ -1988,7 +1328,7 @@ export function HostEarningsScreen() {
                 </View>
                 <View style={styles.flex}>
                   <Text style={styles.hostEarningsHeroLabel}>
-                    Available to withdraw
+                    Settled balance
                   </Text>
                   <Text
                     adjustsFontSizeToFit
@@ -2002,11 +1342,24 @@ export function HostEarningsScreen() {
               </View>
               <Button
                 icon={IndianRupee}
+                disabled={earningsData.withdrawalStatus !== 'READY'}
                 onPress={() => {
                   router.push(appRoutes.hostWithdrawal.path);
                 }}
                 title="Withdraw balance"
               />
+              {earningsData.withdrawalStatus === 'VERIFICATION_REQUIRED' ? (
+                <Text style={styles.hostWithdrawalHelper}>
+                  Add a payout method in Profile and wait for verification
+                  before withdrawing.
+                </Text>
+              ) : null}
+              {earningsData.withdrawalStatus === 'PAYOUTS_UNAVAILABLE' ? (
+                <Text style={styles.hostWithdrawalHelper}>
+                  Withdrawals are temporarily unavailable. Your earnings remain
+                  in your balance.
+                </Text>
+              ) : null}
             </Card>
 
             <View style={styles.hostEarningsMetricGrid}>
@@ -2023,31 +1376,52 @@ export function HostEarningsScreen() {
                 value={formatMoney(earningsData.lifetime)}
               />
             </View>
+            <Button
+              title="View earnings activity"
+              variant="secondary"
+              onPress={() => {
+                router.push(appRoutes.hostEarningsActivity.path);
+              }}
+            />
+            <HostEarningsBreakdown />
           </View>
         )}
       </QueryBoundary>
 
-      <SectionHeader
-        actionLabel="Withdraw"
-        onAction={() => {
-          router.push(appRoutes.hostWithdrawal.path);
-        }}
-        title="Withdrawal history"
-      />
+      <SectionHeader title="Withdrawal history" />
       <QueryBoundary
         emptyMessage="Submitted withdrawal requests will appear here."
         emptyTitle="No withdrawals yet"
-        isEmpty={(data) => data.length === 0}
+        isEmpty={(data) => data.pages.every((page) => page.items.length === 0)}
         query={withdrawals}
       >
-        {(items) => (
+        {(data) => (
           <View style={styles.hostWithdrawalHistoryStack}>
-            {items.map((withdrawal) => (
-              <HostWithdrawalHistoryRow
-                key={withdrawal.id}
-                withdrawal={withdrawal}
+            {data.pages
+              .flatMap((page) => page.items)
+              .map((withdrawal) => (
+                <HostWithdrawalHistoryRow
+                  key={withdrawal.id}
+                  withdrawal={withdrawal}
+                  onPress={() => {
+                    haptics.selection();
+                    router.push({
+                      pathname: appRoutes.hostWithdrawalDetail.path,
+                      params: { payoutId: withdrawal.id },
+                    });
+                  }}
+                />
+              ))}
+            {withdrawals.hasNextPage ? (
+              <Button
+                title="Load more"
+                variant="secondary"
+                loading={withdrawals.isFetchingNextPage}
+                onPress={() => {
+                  void withdrawals.fetchNextPage();
+                }}
               />
-            ))}
+            ) : null}
           </View>
         )}
       </QueryBoundary>
@@ -2058,242 +1432,609 @@ export function HostEarningsScreen() {
 export function HostWithdrawalScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const haptics = useHaptics();
+  const reviewSheetRef = useRef<BottomSheetModal>(null);
+  const sessionId = useAuthStore((state) => state.sessionId);
   const earnings = useEarningsQuery();
   const withdrawals = useWithdrawalsQuery();
   const payoutAccounts = useHostPayoutAccountsQuery();
+  const payoutMethods = useHostPayoutMethodsQuery();
   const [amountText, setAmountText] = useState(hostWithdrawalDefaultRupees);
   const [payoutMethod, setPayoutMethod] =
-    useState<HostWithdrawalPayoutMethod>('upi');
-  const [upiIdText, setUpiIdText] = useState(hostFastWithdrawalDefaultUpiId);
-  const primaryPayoutAccount = payoutAccounts.data.find(
-    (account) => account.primary,
+    useState<HostWithdrawalPayoutMethod>('bank');
+  const [requestKey, setRequestKey] = useState(newWithdrawalRequestKey);
+  const [pendingIntent, setPendingIntent] =
+    useState<HostWithdrawalIntent | null>(null);
+  const [loadedIntentHostId, setLoadedIntentHostId] = useState<string | null>(
+    null,
   );
+  const [intentError, setIntentError] = useState<string | null>(null);
+  const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const [review, setReview] = useState<{
+    destination: string;
+    hostId: string;
+    intent: HostWithdrawalIntent;
+  } | null>(null);
+  const restoringIntent = loadedIntentHostId !== sessionId;
+  const activeSubmittedId = !restoringIntent && sessionId ? submittedId : null;
+  useEffect(() => {
+    reviewSheetRef.current?.dismiss();
+  }, [sessionId]);
+  useEffect(() => {
+    let active = true;
+    if (!sessionId)
+      return () => {
+        active = false;
+      };
+    void readHostWithdrawalIntent(sessionId)
+      .then((intent) => {
+        if (!active) return;
+        setReview(null);
+        setSubmittedId(null);
+        setIntentError(null);
+        setPendingIntent(intent);
+        setRequestKey(intent?.requestKey ?? newWithdrawalRequestKey());
+        setAmountText(
+          intent
+            ? String(intent.amountPaise / 100)
+            : hostWithdrawalDefaultRupees,
+        );
+        setPayoutMethod(intent?.methodId === 'upi' ? 'upi' : 'bank');
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setReview(null);
+          setSubmittedId(null);
+          setPendingIntent(null);
+          setIntentError(
+            cause instanceof Error
+              ? cause.message
+              : 'Could not restore the previous request.',
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoadedIntentHostId(sessionId);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sessionId]);
   const validation = parseHostWithdrawalAmount(
     amountText,
     earnings.data?.available,
+    earnings.data?.minimumWithdrawalPaise,
+    earnings.data?.maximumWithdrawalPaise,
   );
-  const upiValidation = parseHostUpiId(upiIdText);
   const amountErrorText =
     validation.kind === 'invalid' ? validation.message : undefined;
-  const upiErrorText =
-    payoutMethod === 'upi' && upiValidation.kind === 'invalid'
-      ? upiValidation.message
-      : undefined;
-  const requestWithdrawal = useMutation({
-    mutationFn: () => {
-      if (validation.kind !== 'valid') {
-        throw new Error(validation.message);
+  const verifiedBank =
+    payoutAccounts.data?.find(
+      (account) => account.primary && account.status === 'VERIFIED',
+    ) ?? payoutAccounts.data?.find((account) => account.status === 'VERIFIED');
+  const selectedMethodId =
+    payoutMethod === 'upi'
+      ? payoutMethods.data?.upiStatus === 'VERIFIED'
+        ? 'upi'
+        : null
+      : (verifiedBank?.id ?? null);
+  const selectedDestination =
+    payoutMethod === 'upi'
+      ? payoutMethods.data?.upiId || null
+      : verifiedBank
+        ? `${verifiedBank.bankName} ending ${verifiedBank.accountNumberLast4}`
+        : null;
+  const requestMutation = useMutation({
+    mutationFn: async ({
+      hostId,
+      intent,
+      retry,
+    }: {
+      hostId: string;
+      intent: HostWithdrawalIntent;
+      retry: boolean;
+    }) => {
+      if (useAuthStore.getState().sessionId !== hostId) {
+        throw new Error('Your account changed. Reopen Earnings.');
       }
-
-      if (payoutMethod === 'upi' && upiValidation.kind !== 'valid') {
-        throw new Error(upiValidation.message);
+      if (!retry) {
+        await saveHostWithdrawalIntent(hostId, intent);
+        if (useAuthStore.getState().sessionId !== hostId) {
+          throw new Error('Your account changed. Reopen Earnings.');
+        }
+        setPendingIntent(intent);
       }
-
-      return frontendServices.withdrawal.requestWithdrawal({
-        amount: validation.money,
-        hostId: mobileDataIds.hostId,
-      });
+      setSubmittedId(null);
+      return requestHostWithdrawal(
+        intent.amountPaise,
+        intent.methodId,
+        intent.requestKey,
+      );
     },
-    onSuccess: async () => {
+    onSuccess: async (result, { hostId }) => {
+      let cleared = false;
+      try {
+        await clearHostWithdrawalIntent(hostId);
+        cleared = true;
+      } catch {
+        // A retained intent is safe to retry because the backend returns the same payout.
+      }
+      if (useAuthStore.getState().sessionId !== hostId) return;
+      if (cleared) {
+        setPendingIntent(null);
+        setRequestKey(newWithdrawalRequestKey());
+      }
+      setSubmittedId(result.id);
       await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: [...queryKeys.earnings.detail(mobileDataIds.hostId)],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: [...queryKeys.withdrawal.list(mobileDataIds.hostId)],
-        }),
+        queryClient.invalidateQueries({ queryKey: hostEarningsKey(hostId) }),
+        queryClient.invalidateQueries({ queryKey: hostWithdrawalsKey(hostId) }),
       ]);
+      haptics.success();
+    },
+    onError: async (cause, { hostId }) => {
+      if (
+        cause instanceof SamvadApiError &&
+        [400, 403].includes(cause.status)
+      ) {
+        try {
+          await clearHostWithdrawalIntent(hostId);
+          if (useAuthStore.getState().sessionId === hostId) {
+            setPendingIntent(null);
+            setRequestKey(newWithdrawalRequestKey());
+          }
+        } catch {
+          // Keep the original request key if local storage cannot be cleared.
+        }
+      }
+      if (useAuthStore.getState().sessionId === hostId) haptics.reject();
     },
   });
-  const canSubmit =
-    earnings.data !== undefined &&
-    validation.kind === 'valid' &&
-    (payoutMethod === 'bank'
-      ? primaryPayoutAccount !== undefined
-      : upiValidation.kind === 'valid') &&
-    !requestWithdrawal.isPending;
-  const submitTitle =
-    validation.kind === 'valid'
-      ? `${payoutMethod === 'upi' ? 'Fast withdraw' : 'Withdraw'} ${formatMoney(
+  const submitTitle = pendingIntent
+    ? 'Retry previous withdrawal'
+    : validation.kind === 'valid'
+      ? `Review ${payoutMethod === 'upi' ? 'UPI' : 'bank'} withdrawal of ${formatMoney(
           validation.money,
         )}`
-      : 'Submit withdrawal request';
+      : 'Review withdrawal';
 
   return (
-    <KeyboardScreen
-      bottomAction={
-        <Button
-          disabled={!canSubmit}
-          icon={IndianRupee}
-          loading={requestWithdrawal.isPending}
+    <>
+      <KeyboardScreen
+        bottomAction={
+          activeSubmittedId ? (
+            <Button
+              title="View withdrawal status"
+              onPress={() => {
+                router.push({
+                  pathname: appRoutes.hostWithdrawalDetail.path,
+                  params: { payoutId: activeSubmittedId },
+                });
+              }}
+            />
+          ) : (
+            <Button
+              disabled={
+                restoringIntent ||
+                Boolean(intentError) ||
+                requestMutation.isPending ||
+                (!pendingIntent &&
+                  (validation.kind !== 'valid' ||
+                    selectedMethodId === null ||
+                    !selectedDestination ||
+                    earnings.data?.withdrawalStatus !== 'READY'))
+              }
+              icon={IndianRupee}
+              loading={requestMutation.isPending}
+              onPress={() => {
+                if (
+                  !sessionId ||
+                  restoringIntent ||
+                  intentError ||
+                  requestMutation.isPending
+                )
+                  return;
+                if (pendingIntent) {
+                  requestMutation.mutate({
+                    hostId: sessionId,
+                    intent: pendingIntent,
+                    retry: true,
+                  });
+                  return;
+                }
+                if (
+                  validation.kind !== 'valid' ||
+                  !selectedMethodId ||
+                  !selectedDestination ||
+                  earnings.data?.withdrawalStatus !== 'READY'
+                )
+                  return;
+                requestMutation.reset();
+                setReview({
+                  hostId: sessionId,
+                  intent: {
+                    amountPaise: validation.money.amountPaise,
+                    methodId: selectedMethodId,
+                    requestKey,
+                  },
+                  destination: selectedDestination,
+                });
+                haptics.selection();
+                reviewSheetRef.current?.present();
+              }}
+              testID="host-withdrawal-submit"
+              title={submitTitle}
+            />
+          )
+        }
+        contentStyle={styles.hostWithdrawalContent}
+        testID="host-withdrawal-screen"
+      >
+        <BackHeader
           onPress={() => {
-            requestWithdrawal.mutate();
+            router.back();
           }}
-          testID="host-withdrawal-submit"
-          title={submitTitle}
+          title="Withdrawal"
         />
-      }
-      contentStyle={styles.hostWithdrawalContent}
-      testID="host-withdrawal-screen"
-    >
-      <BackHeader
-        onPress={() => {
-          router.back();
-        }}
-        title="Withdrawal"
-      />
+        {earnings.data?.withdrawalStatus === 'VERIFICATION_REQUIRED' ? (
+          <Banner
+            title="Withdrawal unavailable"
+            message="Add a payout method and wait for provider verification before withdrawing."
+            tone="info"
+          />
+        ) : null}
+        {earnings.data?.withdrawalStatus === 'PAYOUTS_UNAVAILABLE' ? (
+          <Banner
+            title="Withdrawals unavailable"
+            message="Your balance is safe. Please try again later."
+            tone="info"
+          />
+        ) : null}
+        {payoutMethods.isError ? (
+          <Banner
+            title="Could not load payout methods"
+            message={normalizeApiError(payoutMethods.error).message}
+            tone="error"
+          />
+        ) : null}
+        {requestMutation.isError ? (
+          <Banner
+            title="Withdrawal not submitted"
+            message={normalizeApiError(requestMutation.error).message}
+            tone="error"
+          />
+        ) : null}
+        {intentError ? (
+          <Banner
+            title="Previous request needs support"
+            message={intentError}
+            tone="error"
+          />
+        ) : null}
+        {pendingIntent && !submittedId ? (
+          <Banner
+            title="Previous request not confirmed"
+            message="Retry to check your previous withdrawal safely. The same request key will be used."
+            tone="info"
+          />
+        ) : null}
+        {activeSubmittedId ? (
+          <Banner
+            title="Withdrawal requested"
+            message="Your request is in the withdrawal history. We will update its status after provider processing."
+            tone="success"
+          />
+        ) : null}
 
-      <QueryBoundary query={earnings}>
-        {(earningsData) => (
-          <View style={styles.hostWithdrawalStack}>
-            <Card style={styles.hostWithdrawalHero} variant="strong">
-              <View style={styles.hostWithdrawalHeroTop}>
-                <View style={styles.hostWithdrawalIconBubbleLarge}>
-                  <IndianRupee color={ui.color.brand.primary} size={30} />
+        <QueryBoundary query={earnings}>
+          {(earningsData) => (
+            <View style={styles.hostWithdrawalStack}>
+              <Card style={styles.hostWithdrawalHero} variant="strong">
+                <View style={styles.hostWithdrawalHeroTop}>
+                  <View style={styles.hostWithdrawalIconBubbleLarge}>
+                    <IndianRupee color={ui.color.brand.primary} size={30} />
+                  </View>
+                  <View style={styles.hostWithdrawalHeroCopy}>
+                    <Text style={styles.hostWithdrawalHeroLabel}>
+                      Available balance
+                    </Text>
+                    <Text
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.72}
+                      numberOfLines={1}
+                      style={styles.hostWithdrawalHeroAmount}
+                    >
+                      {formatMoney(earningsData.available)}
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.hostWithdrawalHeroCopy}>
-                  <Text style={styles.hostWithdrawalHeroLabel}>
-                    Available balance
-                  </Text>
-                  <Text
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.72}
-                    numberOfLines={1}
-                    style={styles.hostWithdrawalHeroAmount}
-                  >
-                    {formatMoney(earningsData.available)}
-                  </Text>
+                <View style={styles.hostWithdrawalHeroStats}>
+                  <View style={styles.hostWithdrawalMiniStat}>
+                    <Text style={styles.hostWithdrawalMiniLabel}>Pending</Text>
+                    <Text style={styles.hostWithdrawalMiniValue}>
+                      {formatMoney(earningsData.pending)}
+                    </Text>
+                  </View>
+                  <View style={styles.hostWithdrawalMiniDivider} />
+                  <View style={styles.hostWithdrawalMiniStat}>
+                    <Text style={styles.hostWithdrawalMiniLabel}>
+                      This week
+                    </Text>
+                    <Text style={styles.hostWithdrawalMiniValue}>
+                      {formatMoney(earningsData.weekToDate)}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-              <View style={styles.hostWithdrawalHeroStats}>
-                <View style={styles.hostWithdrawalMiniStat}>
-                  <Text style={styles.hostWithdrawalMiniLabel}>Pending</Text>
-                  <Text style={styles.hostWithdrawalMiniValue}>
-                    {formatMoney(earningsData.pending)}
-                  </Text>
-                </View>
-                <View style={styles.hostWithdrawalMiniDivider} />
-                <View style={styles.hostWithdrawalMiniStat}>
-                  <Text style={styles.hostWithdrawalMiniLabel}>This week</Text>
-                  <Text style={styles.hostWithdrawalMiniValue}>
-                    {formatMoney(earningsData.weekToDate)}
-                  </Text>
-                </View>
-              </View>
-            </Card>
+              </Card>
 
-            <View style={styles.hostWithdrawalAmountSection}>
-              <SectionHeader
-                subtitle="Choose a quick amount or enter a custom amount."
-                title="Withdrawal amount"
-              />
-              <View style={styles.hostWithdrawalQuickGrid}>
-                {hostWithdrawalQuickAmounts.map((amount) => {
-                  const disabled =
-                    amount * 100 > earningsData.available.amountPaise;
+              <View style={styles.hostWithdrawalAmountSection}>
+                <SectionHeader
+                  subtitle="Choose a quick amount or enter a custom amount."
+                  title="Withdrawal amount"
+                />
+                <View style={styles.hostWithdrawalQuickGrid}>
+                  {hostWithdrawalQuickAmounts.map((amount) => {
+                    const disabled =
+                      Boolean(pendingIntent) ||
+                      amount * 100 > earningsData.available.amountPaise;
 
-                  return (
-                    <HostWithdrawalQuickAmount
-                      amount={amount}
-                      disabled={disabled}
-                      key={amount}
-                      onPress={(nextAmount) => {
-                        setAmountText(String(nextAmount));
-                      }}
-                      selected={amountText === String(amount)}
-                    />
-                  );
-                })}
+                    return (
+                      <HostWithdrawalQuickAmount
+                        amount={amount}
+                        disabled={disabled}
+                        key={amount}
+                        onPress={(nextAmount) => {
+                          setAmountText(String(nextAmount));
+                        }}
+                        selected={amountText === String(amount)}
+                      />
+                    );
+                  })}
+                </View>
+                <TextField
+                  editable={!pendingIntent}
+                  {...(amountErrorText === undefined
+                    ? {}
+                    : { errorText: amountErrorText })}
+                  helperText="Whole rupee amounts only."
+                  inputMode="numeric"
+                  keyboardType="number-pad"
+                  label="Custom amount"
+                  onChangeText={(text) => {
+                    setAmountText(text.replace(/[^\d]/g, ''));
+                  }}
+                  placeholder="Enter amount"
+                  testID="host-withdrawal-amount"
+                  value={amountText}
+                />
               </View>
-              <TextField
-                {...(amountErrorText === undefined
-                  ? {}
-                  : { errorText: amountErrorText })}
-                helperText="Whole rupee amounts only."
-                inputMode="numeric"
-                keyboardType="number-pad"
-                label="Custom amount"
-                onChangeText={(text) => {
-                  setAmountText(text.replace(/[^\d]/g, ''));
-                }}
-                placeholder="Enter amount"
-                testID="host-withdrawal-amount"
-                value={amountText}
+
+              <HostWithdrawalPayoutCard
+                accounts={payoutAccounts.data ?? []}
+                method={payoutMethod}
+                onMethodChange={pendingIntent ? () => {} : setPayoutMethod}
+                upiId={payoutMethods.data?.upiId ?? ''}
+                upiVerified={payoutMethods.data?.upiStatus === 'VERIFIED'}
               />
             </View>
+          )}
+        </QueryBoundary>
 
-            <HostWithdrawalPayoutCard
-              accounts={payoutAccounts.data}
-              method={payoutMethod}
-              onMethodChange={setPayoutMethod}
-              onUpiIdChange={setUpiIdText}
-              {...(upiErrorText === undefined ? {} : { upiErrorText })}
-              upiId={upiIdText}
-            />
-
-            {requestWithdrawal.isError ? (
-              <Banner
-                message={normalizeApiError(requestWithdrawal.error).message}
-                title="Withdrawal failed"
-                tone="error"
-              />
-            ) : null}
-            {requestWithdrawal.data === undefined ? null : (
-              <Banner
-                message={`${formatMoney(
-                  requestWithdrawal.data.amount,
-                )} is waiting for backend review${
-                  payoutMethod === 'upi' && upiValidation.kind === 'valid'
-                    ? ` for ${upiValidation.upiId}.`
-                    : '.'
-                }`}
-                title="Withdrawal requested"
-                tone="success"
-              />
-            )}
-          </View>
-        )}
-      </QueryBoundary>
-
-      <SectionHeader title="Withdrawal history" />
-      <QueryBoundary
-        emptyMessage="Submitted withdrawal requests will appear here."
-        emptyTitle="No withdrawals yet"
-        isEmpty={(data) => data.length === 0}
-        query={withdrawals}
-      >
-        {(items) => (
-          <View style={styles.hostWithdrawalHistoryStack}>
-            {items.map((withdrawal) => (
-              <HostWithdrawalHistoryRow
-                key={withdrawal.id}
-                withdrawal={withdrawal}
-              />
-            ))}
-          </View>
-        )}
-      </QueryBoundary>
-    </KeyboardScreen>
+        <SectionHeader title="Withdrawal history" />
+        <QueryBoundary
+          emptyMessage="Submitted withdrawal requests will appear here."
+          emptyTitle="No withdrawals yet"
+          isEmpty={(data) =>
+            data.pages.every((page) => page.items.length === 0)
+          }
+          query={withdrawals}
+        >
+          {(data) => (
+            <View style={styles.hostWithdrawalHistoryStack}>
+              {data.pages
+                .flatMap((page) => page.items)
+                .map((withdrawal) => (
+                  <HostWithdrawalHistoryRow
+                    key={withdrawal.id}
+                    withdrawal={withdrawal}
+                    onPress={() => {
+                      haptics.selection();
+                      router.push({
+                        pathname: appRoutes.hostWithdrawalDetail.path,
+                        params: { payoutId: withdrawal.id },
+                      });
+                    }}
+                  />
+                ))}
+              {withdrawals.hasNextPage ? (
+                <Button
+                  title="Load more"
+                  variant="secondary"
+                  loading={withdrawals.isFetchingNextPage}
+                  onPress={() => {
+                    void withdrawals.fetchNextPage();
+                  }}
+                />
+              ) : null}
+            </View>
+          )}
+        </QueryBoundary>
+      </KeyboardScreen>
+      <HostWithdrawalReviewSheet
+        amount={
+          review
+            ? formatMoney({
+                amountPaise: review.intent.amountPaise,
+                currency: 'INR',
+              })
+            : ''
+        }
+        destination={review?.destination ?? ''}
+        onCancel={() => {
+          reviewSheetRef.current?.dismiss();
+        }}
+        onConfirm={() => {
+          if (!review || requestMutation.isPending) return;
+          reviewSheetRef.current?.dismiss();
+          requestMutation.mutate({
+            hostId: review.hostId,
+            intent: review.intent,
+            retry: false,
+          });
+        }}
+        onDismiss={() => {
+          setReview(null);
+        }}
+        pending={requestMutation.isPending}
+        sheetRef={reviewSheetRef}
+      />
+    </>
   );
 }
 
-export function HostProfileScreen() {
-  const router = useRouter();
-  const queryClient = useQueryClient();
-  const profile = useHostProfileQuery();
-  const payoutAccounts = useHostPayoutAccountsQuery();
-  const reports = useReportsQuery();
-  const makePrimaryAccount = (accountId: string) => {
-    queryClient.setQueryData<HostPayoutAccount[]>(
-      hostPayoutAccountsQueryKey,
-      (current) =>
-        withPrimaryHostPayoutAccount(
-          current ?? initialHostPayoutAccounts,
-          accountId,
-        ),
-    );
-  };
+const hostProfileKey = (sessionId: string | null) =>
+  ['host', sessionId ?? 'signed-out', 'profile'] as const;
 
+const useLiveHostProfile = (enabled = true) => {
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  return useQuery({
+    enabled: enabled && sessionId !== null && role === 'host',
+    queryKey: hostProfileKey(sessionId),
+    queryFn: async ({ signal }) => {
+      const result = await requestProfileForAccount(
+        sessionId,
+        'host',
+        (token, requestSignal) => getSamvadHostProfile(token, requestSignal),
+        signal,
+      );
+      if (result.user.id !== sessionId)
+        throw new Error('Your account changed. Reopen Profile.');
+      return result;
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
+};
+
+const hostProfileDate = (value: string | null) =>
+  value === null
+    ? 'Not available'
+    : new Intl.DateTimeFormat('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }).format(new Date(value));
+
+export function HostProfileScreen() {
+  const owner = useProfileFormSession();
+  return (
+    <HostProfileForm
+      key={`${owner.userId ?? 'signed-out'}:${owner.role ?? 'signed-out'}:${String(owner.version)}`}
+      sessionVersion={owner.version}
+    />
+  );
+}
+
+function HostProfileForm({ sessionVersion }: { sessionVersion: number }) {
+  const router = useRouter();
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  const scope = useProfileMutationScope(sessionId, 'host', sessionVersion);
+  const profile = useLiveHostProfile();
+  const payoutAccounts = useHostPayoutAccountsQuery();
+  const payoutMethods = useHostPayoutMethodsQuery();
+  const removeBank = useRemoveHostBankMutation(scope);
+  const [verifyingBankId, setVerifyingBankId] = useState<string | null>(null);
+  const [bankNumber, setBankNumber] = useState('');
+  const reports = useQuery({
+    enabled:
+      sessionId !== null &&
+      role === 'host' &&
+      mobileRuntimeConfig.providerMode !== 'mock',
+    queryKey: ['host', sessionId ?? 'signed-out', 'reports'],
+    queryFn: ({ signal }) =>
+      getSafetyReports(undefined, signal, 5, {
+        userId: sessionId ?? '',
+        role: 'host',
+        version: sessionVersion,
+      }),
+    retry: false,
+  });
+  const primaryMutation = useHostPayoutAction(
+    scope,
+    (id: string, token, signal) => setSamvadHostPrimaryBank(token, id, signal),
+  );
+  const bankVerification = useHostPayoutAction(
+    scope,
+    (input: { id: string; accountNumber: string }, token, signal) => {
+      const accountNumber = normalizeHostBankAccountNumber(input.accountNumber);
+      if (accountNumber.length < 8 || accountNumber.length > 18)
+        throw new Error('Re-enter the full bank account number.');
+      return verifySamvadHostBank(token, input.id, accountNumber, signal);
+    },
+    {
+      onSuccess: () => {
+        setVerifyingBankId(null);
+      },
+      onSettled: () => {
+        setBankNumber('');
+      },
+      cleanup: (input) => {
+        input.accountNumber = '';
+      },
+    },
+  );
+  const refreshBank = useHostPayoutAction(scope, (id: string, token, signal) =>
+    refreshSamvadHostBankVerification(token, id, signal),
+  );
+  const upiVerification = useHostPayoutAction(
+    scope,
+    (_input: undefined, token, signal) => verifySamvadHostUpi(token, signal),
+    { profile: true },
+  );
+  const refreshUpi = useHostPayoutAction(
+    scope,
+    (_input: undefined, token, signal) =>
+      refreshSamvadHostUpiVerification(token, signal),
+    { profile: true },
+  );
+  const host = profile.data?.profile;
+  const details: { Icon: IconComponent; label: string; value: string }[] = host
+    ? [
+        {
+          Icon: Languages,
+          label: 'Languages',
+          value: host.languages.join(', ') || 'Not added',
+        },
+        {
+          Icon: MapPin,
+          label: 'Location',
+          value: host.stateCity || 'Not added',
+        },
+        {
+          Icon: Phone,
+          label: 'Voice rate',
+          value: `₹${String(host.voiceRatePerMinInr)}/min`,
+        },
+        {
+          Icon: Calendar,
+          label: 'Joined',
+          value: hostProfileDate(host.joinedAt),
+        },
+        {
+          Icon: Phone,
+          label: 'Video call rate',
+          value: `₹${String(host.videoRatePerMinInr)}/min`,
+        },
+        {
+          Icon: Smartphone,
+          label: 'Fast withdrawal',
+          value: host.payoutUpiId
+            ? `${host.payoutUpiId} · ${host.payoutUpiStatus.replaceAll('_', ' ').toLowerCase()}`
+            : 'Not added',
+        },
+      ]
+    : [];
   return (
     <ScrollScreen
       bottomContentInset={floatingTabBarBaseContentInset}
@@ -2320,251 +2061,449 @@ export function HostProfileScreen() {
           }}
         />
       </View>
-
-      <QueryBoundary query={profile}>
-        {(host) => {
-          const details: HostProfileDetail[] = [
-            {
-              Icon: Languages,
-              label: 'Languages',
-              value: host.languages.join(', '),
-            },
-            {
-              Icon: MapPin,
-              label: 'Location',
-              value: 'Hyderabad, Telangana',
-            },
-            {
-              Icon: Phone,
-              label: 'Voice rate',
-              value: hostVoiceCallRateLabel,
-            },
-            {
-              Icon: Calendar,
-              label: 'Joined',
-              value: '16 Jul 2026',
-            },
-            {
-              Icon: Phone,
-              label: 'Video call rate',
-              value: hostVideoCallRateLabel,
-            },
-            {
-              Icon: Smartphone,
-              label: 'Fast withdrawal',
-              value: hostFastWithdrawalDefaultUpiId,
-            },
-          ];
-
-          return (
-            <View style={styles.hostProfileStack}>
-              <Card style={styles.hostProfileHero} variant="strong">
-                <View style={styles.hostProfileHeroTop}>
-                  <Avatar
-                    label={host.displayName}
-                    size="lg"
-                    {...(host.profileImageUri === undefined
-                      ? {}
-                      : { source: { uri: host.profileImageUri } })}
-                  />
-                  <View style={styles.hostProfileHeroCopy}>
-                    <Text numberOfLines={1} style={styles.hostProfileName}>
-                      {host.displayName}
-                    </Text>
-                    <Text style={styles.hostProfileSubtitle}>
-                      Gold voice host - Online
-                    </Text>
-                    <View style={styles.hostProfileBadgeRow}>
-                      <RankBadge rank={host.rank} />
-                      <StatusBadge
-                        label={formatVerificationLabel(host.verificationStatus)}
-                        tone={getVerificationTone(host.verificationStatus)}
-                      />
-                    </View>
-                  </View>
-                  <HostHeaderIconButton
-                    accessibilityLabel="Edit host profile"
-                    icon={Edit3}
-                    onPress={() => {
-                      router.push(appRoutes.hostProfileEdit.path);
-                    }}
-                    tone="primary"
+      {profile.isError ? (
+        <ErrorState
+          title="Could not load profile"
+          message={normalizeApiError(profile.error).message}
+          onRetry={() => void profile.refetch()}
+        />
+      ) : !host ? (
+        <Card>
+          <Skeleton lines={5} />
+        </Card>
+      ) : (
+        <View style={styles.hostProfileStack}>
+          <Card style={styles.hostProfileHero} variant="strong">
+            <View style={styles.hostProfileHeroTop}>
+              <Avatar
+                label={host.displayName}
+                size="lg"
+                source={{ uri: host.avatarUrl }}
+              />
+              <View style={styles.hostProfileHeroCopy}>
+                <Text numberOfLines={1} style={styles.hostProfileName}>
+                  {host.displayName}
+                </Text>
+                <Text style={styles.hostProfileSubtitle}>
+                  {host.currentLevel.toLowerCase()} voice host
+                </Text>
+                <View style={styles.hostProfileBadgeRow}>
+                  <StatusBadge
+                    label={host.status.replaceAll('_', ' ')}
+                    tone={host.status === 'APPROVED' ? 'success' : 'warning'}
                   />
                 </View>
-              </Card>
-
-              <View style={styles.hostProfileDetailGrid}>
-                {details.map((detail) => (
-                  <HostProfileDetailRow
-                    detail={detail}
-                    key={`${detail.label}-${detail.value}`}
-                  />
-                ))}
               </View>
-
-              <SectionHeader
-                actionLabel="Add"
-                onAction={() => {
-                  router.push(
-                    hostBankAccountAddRoute(appRoutes.hostProfile.path),
-                  );
-                }}
-                subtitle={`${String(payoutAccounts.data.length)} bank accounts added.`}
-                title="Bank details"
-              />
-              <View style={styles.hostProfileBankStack}>
-                {payoutAccounts.data.map((account) => (
-                  <HostPayoutAccountCard
-                    account={account}
-                    key={account.id}
-                    onMakePrimary={makePrimaryAccount}
-                  />
-                ))}
-              </View>
-
-              <SectionHeader title="Growth" />
-              <Pressable
-                accessibilityLabel="Open referrals"
-                accessibilityRole="button"
+              <HostHeaderIconButton
+                accessibilityLabel="Edit host profile"
+                icon={Edit3}
                 onPress={() => {
-                  router.push(appRoutes.hostReferrals.path);
+                  router.push(appRoutes.hostProfileEdit.path);
                 }}
-                style={({ pressed }) => (pressed ? styles.pressed : null)}
-                testID="host-profile-referrals"
+                tone="primary"
+              />
+            </View>
+          </Card>
+          <View style={styles.hostProfileDetailGrid}>
+            {details.map((detail) => (
+              <Card
+                key={detail.label}
+                style={styles.hostProfileDetailCard}
+                variant="strong"
               >
-                <ListRow
-                  description="Invite new users and track host referral rewards."
-                  icon={Gift}
-                  meta="Open"
-                  title="Referrals"
-                />
-              </Pressable>
-
-              <Card style={styles.hostProfileSpotlight}>
-                <View style={styles.hostProfileSpotlightIcon}>
-                  <ShieldCheck color={ui.color.brand.primary} size={22} />
+                <View style={styles.hostProfileDetailIcon}>
+                  <detail.Icon color={ui.color.brand.primary} size={21} />
                 </View>
                 <View style={styles.flex}>
-                  <Text style={styles.hostProfileSpotlightTitle}>
-                    Host ready status
+                  <Text style={styles.hostProfileDetailLabel}>
+                    {detail.label}
                   </Text>
-                  <Text style={styles.hostProfileSpotlightBody}>
-                    Agreement, payout, and safety status stay connected to this
-                    profile.
+                  <Text style={styles.hostProfileDetailValue}>
+                    {detail.value}
                   </Text>
                 </View>
               </Card>
+            ))}
+          </View>
+          {host.payoutUpiId && host.payoutUpiStatus !== 'VERIFIED' ? (
+            <View style={styles.actionRow}>
+              {host.payoutUpiStatus === 'PENDING_VERIFICATION' &&
+              !payoutMethods.data?.upiVerificationSubmitted ? (
+                <Button
+                  title="Verify UPI ID"
+                  variant="secondary"
+                  loading={upiVerification.isPending}
+                  onPress={() => {
+                    upiVerification.submit(undefined);
+                  }}
+                />
+              ) : null}
+              <Button
+                title="Check status"
+                variant="secondary"
+                loading={refreshUpi.isPending}
+                onPress={() => {
+                  refreshUpi.submit(undefined);
+                }}
+              />
             </View>
-          );
-        }}
-      </QueryBoundary>
-
-      <SectionHeader title="Recent reports" />
-      <QueryBoundary
-        emptyTitle="No reports"
-        isEmpty={(data) => data.length === 0}
-        query={reports}
-      >
-        {(items) => (
-          <View style={styles.stack}>
-            {items.map((report: Report) => (
-              <ListRow
-                description={report.description}
-                icon={ShieldCheck}
-                key={report.id}
-                meta={report.status}
-                title={report.kind}
+          ) : null}
+          {upiVerification.isError ? (
+            <Banner
+              title="UPI verification unavailable"
+              message={normalizeApiError(upiVerification.error).message}
+              tone="warning"
+            />
+          ) : null}
+          {refreshUpi.isError ? (
+            <Banner
+              title="Could not check UPI status"
+              message={normalizeApiError(refreshUpi.error).message}
+              tone="warning"
+            />
+          ) : null}
+          {payoutAccounts.data?.length === 2 ? (
+            <SectionHeader
+              subtitle="2 bank accounts added."
+              title="Bank details"
+            />
+          ) : (
+            <SectionHeader
+              actionLabel="Add"
+              onAction={() => {
+                router.push(
+                  hostBankAccountAddRoute(appRoutes.hostProfile.path),
+                );
+              }}
+              subtitle={
+                payoutAccounts.isPending
+                  ? 'Loading bank accounts...'
+                  : `${String(payoutAccounts.data?.length ?? 0)} bank accounts added.`
+              }
+              title="Bank details"
+            />
+          )}
+          {payoutAccounts.isError ? (
+            <ErrorState
+              title="Could not load bank methods"
+              message={normalizeApiError(payoutAccounts.error).message}
+              onRetry={() => void payoutAccounts.refetch()}
+            />
+          ) : null}
+          <View style={styles.hostProfileBankStack}>
+            {payoutAccounts.data?.map((account) => (
+              <HostPayoutAccountCard
+                account={account}
+                key={account.id}
+                onMakePrimary={primaryMutation.submit}
+                onVerify={setVerifyingBankId}
+                onRefresh={refreshBank.submit}
+                onRemove={() => {
+                  confirmRemoveHostBank(account, removeBank.submit);
+                }}
               />
             ))}
           </View>
-        )}
-      </QueryBoundary>
+          {verifyingBankId ? (
+            <Card variant="strong">
+              <TextField
+                label="Re-enter full bank account number"
+                keyboardType="number-pad"
+                inputMode="numeric"
+                secureTextEntry
+                value={bankNumber}
+                onChangeText={setBankNumber}
+                testID="host-verify-bank-number"
+              />
+              <Button
+                title="Submit bank verification"
+                loading={bankVerification.isPending}
+                onPress={() => {
+                  bankVerification.submit({
+                    id: verifyingBankId,
+                    accountNumber: bankNumber,
+                  });
+                }}
+              />
+            </Card>
+          ) : null}
+          {bankVerification.isError ? (
+            <Banner
+              title="Bank verification unavailable"
+              message={normalizeApiError(bankVerification.error).message}
+              tone="warning"
+            />
+          ) : null}
+          {refreshBank.isError ? (
+            <Banner
+              title="Could not check bank status"
+              message={normalizeApiError(refreshBank.error).message}
+              tone="warning"
+            />
+          ) : null}
+          {payoutAccounts.data?.length === 0 ? (
+            <EmptyState
+              title="No bank accounts"
+              message="Add a bank account to request verification."
+            />
+          ) : null}
+          {primaryMutation.isError ? (
+            <Banner
+              title="Could not set primary"
+              message={normalizeApiError(primaryMutation.error).message}
+              tone="error"
+            />
+          ) : null}
+          {removeBank.isError ? (
+            <Banner
+              title="Could not remove bank"
+              message={normalizeApiError(removeBank.error).message}
+              tone="error"
+            />
+          ) : null}
+          <SectionHeader title="Growth" />
+          <Pressable
+            accessibilityLabel="Open referrals"
+            accessibilityRole="button"
+            onPress={() => {
+              router.push(appRoutes.hostReferrals.path);
+            }}
+            testID="host-profile-referrals"
+          >
+            <ListRow
+              description="Invite new users and track host referral rewards."
+              icon={Gift}
+              meta="Open"
+              title="Referrals"
+            />
+          </Pressable>
+          <Card style={styles.hostProfileSpotlight}>
+            <View style={styles.hostProfileSpotlightIcon}>
+              <ShieldCheck color={ui.color.brand.primary} size={22} />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.hostProfileSpotlightTitle}>
+                Host ready status
+              </Text>
+              <Text style={styles.hostProfileSpotlightBody}>
+                Agreement, payout, and safety status stay connected to this
+                profile.
+              </Text>
+            </View>
+          </Card>
+        </View>
+      )}
+      <SectionHeader title="Recent reports" />
+      {reports.isError ? (
+        <ErrorState
+          title="Could not load reports"
+          message={normalizeApiError(reports.error).message}
+          onRetry={() => void reports.refetch()}
+        />
+      ) : reports.data?.items.length === 0 ? (
+        <EmptyState
+          title="No reports"
+          message="Your recent reports will appear here."
+        />
+      ) : (
+        reports.data?.items.map((report) => (
+          <ListRow
+            key={report.id}
+            description={report.description}
+            icon={ShieldCheck}
+            meta={report.status}
+            title={report.category}
+          />
+        ))
+      )}
     </ScrollScreen>
   );
 }
 
+type HostProfileDraft = {
+  displayName: string;
+  avatarUri: string;
+  primaryLanguage: string;
+  secondaryLanguage: string;
+  otherLanguages: string[];
+  city: string;
+  upiId: string;
+};
+const hostDraftFromProfile = (
+  profile: SamvadHostProfileResponse['profile'],
+): HostProfileDraft => ({
+  displayName: profile.displayName,
+  avatarUri: profile.avatarUrl,
+  primaryLanguage: profile.languages[0] ?? '',
+  secondaryLanguage: profile.languages[1] ?? '',
+  otherLanguages: profile.languages.slice(2),
+  city: profile.stateCity,
+  upiId: profile.payoutUpiId,
+});
+
 export function HostProfileEditScreen() {
+  const auth = useProfileFormSession();
+  return (
+    <HostProfileEditForm
+      key={`${auth.userId ?? 'signed-out'}:${auth.role ?? 'signed-out'}:${String(auth.version)}`}
+      sessionVersion={auth.version}
+    />
+  );
+}
+
+function HostProfileEditForm({ sessionVersion }: { sessionVersion: number }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const profile = useHostProfileQuery();
+  const { readableContentWidth } = useResponsiveLayout();
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const profileScope = useProfileMutationScope(
+    sessionId,
+    'host',
+    sessionVersion,
+  );
+  const removeBank = useRemoveHostBankMutation(profileScope);
+  const profile = useLiveHostProfile();
   const payoutAccounts = useHostPayoutAccountsQuery();
-  const [draft, setDraft] = useState<HostProfileEditDraft | null>(null);
-  const [savedAt, setSavedAt] = useState<string | null>(null);
-  const activeDraft =
-    draft ??
-    (profile.data === undefined
-      ? null
-      : {
-          displayName: profile.data.displayName,
-          profileImageUri: profile.data.profileImageUri ?? hostDefaultAvatarUri,
-        });
-  const saveProfileDraft = () => {
-    if (activeDraft === null) {
-      return;
-    }
-
-    queryClient.setQueryData(
-      queryKeys.host.profile(mobileDataIds.hostId),
-      (current: Host | undefined) =>
-        current === undefined
-          ? current
-          : {
-              ...current,
-              displayName: activeDraft.displayName,
-              profileImageUri: activeDraft.profileImageUri,
-            },
-    );
-    queryClient.setQueryData(
-      queryKeys.host.dashboard(mobileDataIds.hostId),
-      (current: HostDashboard | undefined) =>
-        current === undefined
-          ? current
-          : {
-              ...current,
-              host: {
-                ...current.host,
-                displayName: activeDraft.displayName,
-                profileImageUri: activeDraft.profileImageUri,
-              },
-            },
-    );
-    queryClient.setQueryData(
-      queryKeys.customer.hosts,
-      (current: HostSummary[] | undefined) =>
-        current?.map((host) =>
-          host.id === mobileDataIds.hostId
-            ? {
-                ...host,
-                displayName: activeDraft.displayName,
-                profileImageUri: activeDraft.profileImageUri,
-              }
-            : host,
-        ),
-    );
-    setSavedAt(
-      new Date().toLocaleTimeString('en-IN', {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-    );
+  const [draftState, setDraftState] = useState<{
+    userId: string;
+    draft: HostProfileDraft;
+  } | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const draft =
+    draftState?.userId === sessionId
+      ? draftState.draft
+      : profile.data
+        ? hostDraftFromProfile(profile.data.profile)
+        : null;
+  const changeDraft = (patch: Partial<HostProfileDraft>) => {
+    if (draft && sessionId)
+      setDraftState({ userId: sessionId, draft: { ...draft, ...patch } });
+    setSubmitError(null);
   };
-  const makePrimaryAccount = (accountId: string) => {
-    queryClient.setQueryData<HostPayoutAccount[]>(
-      hostPayoutAccountsQueryKey,
-      (current) =>
-        withPrimaryHostPayoutAccount(
-          current ?? initialHostPayoutAccounts,
-          accountId,
+  const saveMutation = useMutation({
+    retry: false,
+    mutationFn: async ({
+      value,
+      task,
+    }: {
+      value: HostProfileDraft;
+      task: ProfileMutationTask;
+    }) => {
+      task.assertCurrent();
+      if (useAuthStore.getState().sessionId !== sessionId)
+        throw new Error('Your account changed. Reopen Profile.');
+      const languages = [
+        ...new Set(
+          [
+            value.primaryLanguage.trim(),
+            value.secondaryLanguage.trim(),
+            ...value.otherLanguages,
+          ].filter(Boolean),
         ),
-    );
-  };
-
+      ];
+      if (!value.displayName.trim() || value.displayName.trim().length > 60)
+        throw new Error('Enter a display name of up to 60 characters.');
+      if (value.city.trim().length > 100)
+        throw new Error('Keep city within 100 characters.');
+      if (
+        languages.length === 0 ||
+        languages.some((item) => !languageSchema.safeParse(item).success)
+      )
+        throw new Error(
+          'Enter a supported primary and optional secondary language.',
+        );
+      if (value.upiId.trim() && !hostUpiIdPattern.test(value.upiId.trim()))
+        throw new Error('Enter a valid UPI ID, for example name@bank.');
+      const result = await task.request((token, signal) =>
+        updateSamvadHostProfile(
+          token,
+          {
+            displayName: value.displayName.trim(),
+            avatarUri: value.avatarUri,
+            stateCity: value.city.trim(),
+            languages,
+          },
+          signal,
+        ),
+      );
+      if (result.user.id !== sessionId)
+        throw new Error('Your account changed. Reopen Profile.');
+      if (value.upiId.trim() !== result.profile.payoutUpiId) {
+        try {
+          await task.request((token, signal) =>
+            saveSamvadHostPendingUpi(token, value.upiId.trim(), signal),
+          );
+        } catch {
+          task.assertCurrent();
+          throw new Error(
+            'Public profile saved, but UPI could not be saved. Check the UPI ID and try again.',
+          );
+        }
+      }
+    },
+    onSuccess: async (_data, { task }) => {
+      task.assertCurrent();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: hostProfileKey(sessionId) }),
+        queryClient.invalidateQueries({
+          queryKey: hostPayoutAccountsQueryKey(sessionId),
+        }),
+      ]);
+      task.assertCurrent();
+      router.replace(appRoutes.hostProfile.path);
+    },
+    onError: async (_error, { task }) => {
+      if (!task.isCurrent()) return;
+      await queryClient.invalidateQueries({
+        queryKey: hostProfileKey(sessionId),
+      });
+    },
+    onSettled: (_data, _error, { task }) => {
+      task.finish();
+    },
+  });
+  const primaryMutation = useMutation({
+    retry: false,
+    mutationFn: async ({
+      id,
+      task,
+    }: {
+      id: string;
+      task: ProfileMutationTask;
+    }) => {
+      task.assertCurrent();
+      if (useAuthStore.getState().sessionId !== sessionId)
+        throw new Error('Your account changed. Reopen Profile.');
+      return task.request((token, signal) =>
+        setSamvadHostPrimaryBank(token, id, signal),
+      );
+    },
+    onSuccess: async (_data, { task }) => {
+      task.assertCurrent();
+      await queryClient.invalidateQueries({
+        queryKey: hostPayoutAccountsQueryKey(sessionId),
+      });
+    },
+    onSettled: (_data, _error, { task }) => {
+      task.finish();
+    },
+  });
+  const avatarOptions = getCustomerAvatarOptionsForGender('woman');
+  const avatarWidth = Math.floor(
+    (readableContentWidth - ui.spacing[5] * 2 - ui.spacing[3] * 2) / 3,
+  );
   return (
     <KeyboardScreen
       bottomAction={
         <Button
-          disabled={activeDraft === null}
-          onPress={saveProfileDraft}
+          disabled={!draft || saveMutation.isPending}
+          loading={saveMutation.isPending}
+          onPress={() => {
+            if (draft) {
+              const task = profileScope.begin();
+              if (task) saveMutation.mutate({ value: draft, task });
+            }
+          }}
           testID="host-profile-save"
           title="Save changes"
         />
@@ -2574,7 +2513,7 @@ export function HostProfileEditScreen() {
     >
       <BackHeader
         onPress={() => {
-          router.back();
+          router.replace(appRoutes.hostProfile.path);
         }}
         title="Edit profile"
       />
@@ -2587,35 +2526,195 @@ export function HostProfileEditScreen() {
             Profile and payout setup
           </Text>
           <Text style={styles.hostProfileSpotlightBody}>
-            Keep public profile details and up to 2 payout accounts ready for
-            backend review.
+            Keep public details and payout methods ready for review.
           </Text>
         </View>
       </Card>
-      {savedAt === null ? null : (
-        <Banner
-          message={`Last saved at ${savedAt}.`}
-          title="Draft updated"
-          tone="success"
+      {profile.isError ? (
+        <ErrorState
+          title="Could not load profile"
+          message={normalizeApiError(profile.error).message}
+          onRetry={() => void profile.refetch()}
         />
-      )}
-      <QueryBoundary query={profile}>
-        {() =>
-          activeDraft === null ? null : (
-            <HostProfileEditForm
-              accounts={payoutAccounts.data}
-              draft={activeDraft}
-              onAddBankAccount={() => {
+      ) : !draft ? (
+        <Card>
+          <Skeleton lines={7} />
+        </Card>
+      ) : (
+        <View style={styles.hostProfileEditStack}>
+          <Card style={styles.hostProfileEditSection} variant="strong">
+            <View style={styles.hostProfileEditSectionHeader}>
+              <Text style={styles.hostProfileEditSectionTitle}>
+                Personal details
+              </Text>
+              <Text style={styles.hostProfileEditSectionSubtitle}>
+                Public profile details customers see before starting a call.
+              </Text>
+            </View>
+            <View style={styles.hostAvatarEditRow}>
+              <Avatar
+                label={draft.displayName}
+                size={144}
+                source={{ uri: draft.avatarUri }}
+              />
+              <View style={styles.flex}>
+                <Text style={styles.hostProfileSpotlightTitle}>
+                  Profile avatar
+                </Text>
+                <Text style={styles.hostProfileSpotlightBody}>
+                  Choose the avatar shown on dashboard, search, and profile.
+                </Text>
+              </View>
+            </View>
+            <View style={styles.hostAvatarPresetGrid}>
+              {avatarOptions.map((avatar) => (
+                <Pressable
+                  key={avatar.uri}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use ${avatar.label} avatar`}
+                  accessibilityState={{
+                    selected: draft.avatarUri === avatar.uri,
+                  }}
+                  onPress={() => {
+                    changeDraft({ avatarUri: avatar.uri });
+                  }}
+                  style={[
+                    styles.hostAvatarPresetButton,
+                    { width: avatarWidth },
+                    draft.avatarUri === avatar.uri
+                      ? styles.hostAvatarPresetButtonSelected
+                      : null,
+                  ]}
+                  testID={`host-profile-avatar-${avatar.gender}-${avatar.id}`}
+                >
+                  <Avatar
+                    label={draft.displayName}
+                    size={72}
+                    source={{ uri: avatar.uri }}
+                  />
+                  <Text style={styles.hostAvatarPresetLabel}>{avatar.id}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <TextField
+              label="Display name"
+              value={draft.displayName}
+              onChangeText={(displayName) => {
+                changeDraft({ displayName });
+              }}
+            />
+            <TextField
+              label="Primary language"
+              value={draft.primaryLanguage}
+              onChangeText={(primaryLanguage) => {
+                changeDraft({ primaryLanguage });
+              }}
+            />
+            <TextField
+              label="Secondary language"
+              value={draft.secondaryLanguage}
+              onChangeText={(secondaryLanguage) => {
+                changeDraft({ secondaryLanguage });
+              }}
+            />
+            <TextField
+              label="City"
+              value={draft.city}
+              onChangeText={(city) => {
+                changeDraft({ city });
+              }}
+            />
+          </Card>
+          <Card style={styles.hostProfileEditSection} variant="strong">
+            <View style={styles.hostProfileEditSectionHeader}>
+              <Text style={styles.hostProfileEditSectionTitle}>
+                Banking details
+              </Text>
+              <Text style={styles.hostProfileEditSectionSubtitle}>
+                Verify a saved bank or UPI ID before withdrawing. You can
+                replace a bank account when needed.
+              </Text>
+            </View>
+            <TextField
+              autoCapitalize="none"
+              label="Fast withdrawal UPI ID"
+              placeholder="name@bank"
+              value={draft.upiId}
+              onChangeText={(upiId) => {
+                changeDraft({ upiId });
+              }}
+            />
+            {payoutAccounts.isError ? (
+              <ErrorState
+                title="Could not load bank methods"
+                message={normalizeApiError(payoutAccounts.error).message}
+                onRetry={() => void payoutAccounts.refetch()}
+              />
+            ) : null}
+            <View style={styles.hostProfileBankStack}>
+              {payoutAccounts.data?.map((account) => (
+                <HostPayoutAccountCard
+                  key={account.id}
+                  account={account}
+                  onMakePrimary={(id) => {
+                    const task = profileScope.begin();
+                    if (task) primaryMutation.mutate({ id, task });
+                  }}
+                  onRemove={() => {
+                    confirmRemoveHostBank(account, removeBank.submit);
+                  }}
+                />
+              ))}
+            </View>
+            {payoutAccounts.data?.length === 0 ? (
+              <EmptyState
+                title="No bank accounts"
+                message="Add a bank account to request verification."
+              />
+            ) : null}
+            {primaryMutation.isError &&
+            !isProfileMutationCancelled(primaryMutation.error) ? (
+              <Banner
+                title="Could not set primary"
+                message={normalizeApiError(primaryMutation.error).message}
+                tone="error"
+              />
+            ) : null}
+            {removeBank.isError ? (
+              <Banner
+                title="Could not remove bank"
+                message={normalizeApiError(removeBank.error).message}
+                tone="error"
+              />
+            ) : null}
+            <Button
+              disabled={
+                payoutAccounts.isPending || payoutAccounts.data?.length === 2
+              }
+              icon={Plus}
+              onPress={() => {
                 router.push(
                   hostBankAccountAddRoute(appRoutes.hostProfileEdit.path),
                 );
               }}
-              onDraftChange={setDraft}
-              onMakePrimary={makePrimaryAccount}
+              testID="host-add-bank-account"
+              title="Add bank account"
+              variant="secondary"
             />
-          )
-        }
-      </QueryBoundary>
+          </Card>
+        </View>
+      )}
+      {submitError ? (
+        <Banner title="Check profile" message={submitError} tone="error" />
+      ) : null}
+      {saveMutation.isError &&
+      !isProfileMutationCancelled(saveMutation.error) ? (
+        <Banner
+          title="Could not save profile"
+          message={normalizeApiError(saveMutation.error).message}
+          tone="error"
+        />
+      ) : null}
     </KeyboardScreen>
   );
 }
@@ -2626,11 +2725,32 @@ const normalizeHostBankAccountNumber = (value: string) =>
   value.replace(/[^\d]/g, '');
 
 export function HostBankAccountAddScreen() {
+  const owner = useProfileFormSession();
+  return (
+    <HostBankAccountAddForm
+      key={`${owner.userId ?? 'signed-out'}:${owner.role ?? 'signed-out'}:${String(owner.version)}`}
+      sessionVersion={owner.version}
+    />
+  );
+}
+
+function HostBankAccountAddForm({
+  sessionVersion,
+}: {
+  sessionVersion: number;
+}) {
   const router = useRouter();
   const params = useLocalSearchParams<{ returnTo?: string | string[] }>();
   const queryClient = useQueryClient();
   const payoutAccounts = useHostPayoutAccountsQuery();
-  const [holderName, setHolderName] = useState('Anjali Sharma');
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const scope = useProfileMutationScope(sessionId, 'host', sessionVersion);
+  const draftVersion = useRef(0);
+  const acknowledgedBank = useRef<{
+    id: string;
+    draftVersion: number;
+  } | null>(null);
+  const [holderName, setHolderName] = useState('');
   const [bankName, setBankName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [ifsc, setIfsc] = useState('');
@@ -2638,10 +2758,10 @@ export function HostBankAccountAddScreen() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const accountDigits = normalizeHostBankAccountNumber(accountNumber);
   const normalizedIfsc = ifsc.trim().toUpperCase();
-  const shouldMakePrimary = makePrimary || payoutAccounts.data.length === 0;
+  const shouldMakePrimary = makePrimary || payoutAccounts.data?.length === 0;
   const returnTo = readParam(params.returnTo) ?? appRoutes.hostProfile.path;
   const returnToOrigin = () => {
-    router.replace(returnTo);
+    replaceAppRoute(router, returnTo, appRoutes.hostProfile.path);
   };
   const validateDraft = () => {
     if (holderName.trim().length === 0) {
@@ -2652,7 +2772,11 @@ export function HostBankAccountAddScreen() {
       return 'Enter the bank name.';
     }
 
-    if (accountDigits.length < 4) {
+    if (payoutAccounts.isError)
+      return normalizeApiError(payoutAccounts.error).message;
+    if (!payoutAccounts.isSuccess)
+      return 'Bank account details are still loading.';
+    if (accountDigits.length < 8 || accountDigits.length > 18) {
       return 'Enter a valid account number.';
     }
 
@@ -2663,6 +2787,78 @@ export function HostBankAccountAddScreen() {
     return null;
   };
 
+  const saveMutation = useMutation({
+    retry: false,
+    gcTime: 0,
+    mutationFn: async ({
+      input,
+      makePrimary: primary,
+      version,
+      task,
+    }: {
+      input: {
+        holderName: string;
+        bankName: string;
+        accountNumber: string;
+        ifsc: string;
+      };
+      makePrimary: boolean;
+      version: number;
+      task: ProfileMutationTask;
+    }) => {
+      task.assertCurrent();
+      if (
+        acknowledgedBank.current &&
+        acknowledgedBank.current.draftVersion !== version
+      )
+        throw new Error(
+          'This bank account was saved. Return to Profile to change its details.',
+        );
+      if (!acknowledgedBank.current) {
+        const result = await task.request((token, signal) =>
+          addSamvadHostPendingBank(token, input, signal),
+        );
+        task.assertCurrent();
+        acknowledgedBank.current = {
+          id: result.createdBankId,
+          draftVersion: version,
+        };
+        if (primary) setMakePrimary(true);
+      }
+      if (primary) {
+        const id = acknowledgedBank.current.id;
+        try {
+          await task.request((token, signal) =>
+            setSamvadHostPrimaryBank(token, id, signal),
+          );
+        } catch {
+          task.assertCurrent();
+          throw new Error(
+            'Bank account saved, but primary selection could not be completed. Try again to finish setting it as primary.',
+          );
+        }
+      }
+    },
+    onSuccess: async (_data, { task }) => {
+      task.assertCurrent();
+      setAccountNumber('');
+      await queryClient.invalidateQueries({
+        queryKey: hostPayoutAccountsQueryKey(task.userId),
+      });
+      task.assertCurrent();
+      returnToOrigin();
+    },
+    onError: async (_error, { task }) => {
+      if (task.isCurrent())
+        await queryClient.invalidateQueries({
+          queryKey: hostPayoutAccountsQueryKey(task.userId),
+        });
+    },
+    onSettled: (_data, _error, { input, task }) => {
+      input.accountNumber = '';
+      task.finish();
+    },
+  });
   const saveAccount = () => {
     const error = validateDraft();
 
@@ -2671,25 +2867,20 @@ export function HostBankAccountAddScreen() {
       return;
     }
 
-    const account: HostPayoutAccount = {
-      accountNumberLast4: accountDigits.slice(-4),
-      bankName: bankName.trim(),
-      holderName: holderName.trim(),
-      id: `host-payout-bank-${String(Date.now())}`,
-      ifsc: normalizedIfsc,
-      primary: shouldMakePrimary,
-    };
-
-    queryClient.setQueryData<HostPayoutAccount[]>(
-      hostPayoutAccountsQueryKey,
-      (current) =>
-        addHostPayoutAccount({
-          account,
-          accounts: current ?? initialHostPayoutAccounts,
-          makePrimary: account.primary,
-        }),
-    );
-    returnToOrigin();
+    setSubmitError(null);
+    const task = scope.begin();
+    if (task)
+      saveMutation.mutate({
+        input: {
+          holderName: holderName.trim(),
+          bankName: bankName.trim(),
+          accountNumber: accountDigits,
+          ifsc: normalizedIfsc,
+        },
+        makePrimary: shouldMakePrimary,
+        version: draftVersion.current,
+        task,
+      });
   };
 
   return (
@@ -2697,6 +2888,7 @@ export function HostBankAccountAddScreen() {
       bottomAction={
         <Button
           icon={Landmark}
+          loading={saveMutation.isPending}
           onPress={saveAccount}
           testID="host-bank-account-save"
           title="Save bank account"
@@ -2717,12 +2909,14 @@ export function HostBankAccountAddScreen() {
             Bank account details
           </Text>
           <Text style={styles.hostProfileEditSectionSubtitle}>
-            Add the account used for reviewed host withdrawals.
+            Save this account, then verify it from Profile before withdrawing.
           </Text>
         </View>
         <TextField
+          helperText="Use the name on your approved Host identity."
           label="Account holder name"
           onChangeText={(value) => {
+            draftVersion.current += 1;
             setHolderName(value);
             setSubmitError(null);
           }}
@@ -2733,6 +2927,7 @@ export function HostBankAccountAddScreen() {
         <TextField
           label="Bank name"
           onChangeText={(value) => {
+            draftVersion.current += 1;
             setBankName(value);
             setSubmitError(null);
           }}
@@ -2744,7 +2939,9 @@ export function HostBankAccountAddScreen() {
           inputMode="numeric"
           keyboardType="number-pad"
           label="Account number"
+          secureTextEntry
           onChangeText={(value) => {
+            draftVersion.current += 1;
             setAccountNumber(normalizeHostBankAccountNumber(value));
             setSubmitError(null);
           }}
@@ -2756,6 +2953,7 @@ export function HostBankAccountAddScreen() {
           autoCapitalize="characters"
           label="IFSC code"
           onChangeText={(value) => {
+            draftVersion.current += 1;
             setIfsc(value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
             setSubmitError(null);
           }}
@@ -2768,9 +2966,9 @@ export function HostBankAccountAddScreen() {
           accessibilityRole="checkbox"
           accessibilityState={{
             checked: shouldMakePrimary,
-            disabled: payoutAccounts.data.length === 0,
+            disabled: payoutAccounts.data?.length === 0,
           }}
-          disabled={payoutAccounts.data.length === 0}
+          disabled={payoutAccounts.data?.length === 0}
           hitSlop={ui.hitSlop}
           onPress={() => {
             setMakePrimary((current) => !current);
@@ -2801,6 +2999,14 @@ export function HostBankAccountAddScreen() {
       {submitError === null ? null : (
         <Banner message={submitError} title="Check bank details" tone="error" />
       )}
+      {saveMutation.isError &&
+      !isProfileMutationCancelled(saveMutation.error) ? (
+        <Banner
+          message={normalizeApiError(saveMutation.error).message}
+          title="Could not save bank account"
+          tone="error"
+        />
+      ) : null}
     </KeyboardScreen>
   );
 }
@@ -2808,6 +3014,23 @@ export function HostBankAccountAddScreen() {
 export function HostReferralsScreen() {
   const router = useRouter();
   const [copied, setCopied] = useState(false);
+
+  if (mobileRuntimeConfig.providerMode !== 'mock') {
+    return (
+      <ScrollScreen testID="host-referrals-unavailable">
+        <BackHeader
+          onPress={() => {
+            router.back();
+          }}
+          title="Referrals"
+        />
+        <EmptyState
+          title="Referrals are not available yet"
+          message="Your referral code and reward history will appear here when the program is available."
+        />
+      </ScrollScreen>
+    );
+  }
 
   return (
     <ScrollScreen
@@ -2886,35 +3109,45 @@ export function HostReferralsScreen() {
 }
 
 export function HostLeaderboardScreen() {
-  const hosts = useHostsQuery();
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  const queryKey = ['live-host-leaderboard', sessionId, role] as const;
+  const leaderboard = useQuery({
+    enabled: sessionId !== null && role === 'host',
+    queryKey,
+    queryFn: ({ signal }) => getLiveHostLeaderboard(signal),
+    refetchInterval: 5 * 60_000,
+  });
+  useFocusedQueryRefresh(leaderboard, queryKey);
 
   return (
     <DataScreenFrame
-      subtitle="Ranking reads the same host summary service as customer search."
+      subtitle="Hosts ranked by lifetime earnings."
       testID="host-leaderboard-data-screen"
       title="Leaderboard"
     >
       <QueryBoundary
         emptyTitle="No ranked hosts"
-        isEmpty={(data) => data.length === 0}
-        query={hosts}
+        isEmpty={(data) => data.items.length === 0 && data.currentHost === null}
+        query={leaderboard}
       >
-        {(items) => (
+        {({ items, currentHost }) => (
           <View style={styles.stack}>
-            {[...items]
-              .sort(
-                (left: HostSummary, right: HostSummary) =>
-                  right.completedCalls - left.completedCalls,
-              )
-              .map((host, index) => (
-                <ListRow
-                  description={`${String(host.completedCalls)} completed calls`}
-                  icon={index === 0 ? Star : Phone}
-                  key={host.id}
-                  meta={host.rank}
-                  title={`${String(index + 1)}. ${host.displayName}`}
-                />
-              ))}
+            {[
+              ...items,
+              ...(currentHost &&
+              !items.some((item) => item.id === currentHost.id)
+                ? [currentHost]
+                : []),
+            ].map((host) => (
+              <ListRow
+                description={`${String(host.callsCompleted)} completed calls · ${formatHostEarnings(host.earningsPaise)} earned`}
+                icon={host.position === 1 ? Star : Phone}
+                key={host.id}
+                meta={host.level}
+                title={`${String(host.position)}. ${host.displayName}`}
+              />
+            ))}
           </View>
         )}
       </QueryBoundary>
@@ -2922,36 +3155,96 @@ export function HostLeaderboardScreen() {
   );
 }
 
-export function CustomerFiltersScreen() {
-  const hosts = useHostsQuery();
+export function HostRankDetailsScreen() {
+  const router = useRouter();
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  const queryKey = ['host-rank', sessionId, role] as const;
+  const rank = useQuery({
+    enabled: sessionId !== null && role === 'host',
+    queryKey,
+    queryFn: ({ signal }) => getHostRank(signal),
+  });
+  useFocusedQueryRefresh(rank, queryKey);
 
   return (
-    <DataScreenFrame
-      subtitle="Filter options are derived from the host service response."
-      testID="customer-filters-data-screen"
-      title="Filters"
-    >
-      <QueryBoundary
-        emptyTitle="No filter options"
-        isEmpty={(data) => data.length === 0}
-        query={hosts}
-      >
-        {(items) => (
+    <ScrollScreen testID="host-rank-details-screen">
+      <BackHeader
+        onPress={() => {
+          router.back();
+        }}
+        title="My level"
+      />
+      <QueryBoundary query={rank}>
+        {({ progress, rules }) => (
           <View style={styles.stack}>
-            {Array.from(new Set(items.map((host) => host.language))).map(
-              (language) => (
-                <ListRow
-                  description="Language available in current host inventory"
-                  icon={RefreshCw}
-                  key={language}
-                  title={language}
-                />
-              ),
+            <Card>
+              <RankBadge
+                label={progress.currentLevel}
+                rank={hostLevelRank[progress.currentLevel]}
+              />
+              <Text style={styles.title}>Your host level</Text>
+              <Text style={styles.body}>
+                {progress.lifetimeQualifyingMinutes}
+                {' qualifying minutes · '}
+                {progress.ratingCount} rated calls
+              </Text>
+              <Text style={styles.body}>
+                {'90-day rating: '}
+                {progress.rollingRating === null
+                  ? 'Not yet available'
+                  : `${progress.rollingRating.toFixed(2)} / 5`}
+              </Text>
+              <Text style={styles.body}>
+                Base earnings: {progress.basePayoutPercent}% of paid call
+                charges
+              </Text>
+              <Text style={styles.body}>
+                At current call rates: ₹
+                {progress.voiceEarningPerMinInr.toFixed(2)}/min voice · ₹
+                {progress.videoEarningPerMinInr.toFixed(2)}/min video
+              </Text>
+            </Card>
+            {progress.nextLevel === null ? (
+              <Banner
+                title="Highest level reached"
+                message="You have reached the highest host level."
+                tone="success"
+              />
+            ) : (
+              <Card>
+                <Text style={styles.title}>
+                  Next: {progress.nextLevel.level}
+                </Text>
+                <Text style={styles.body}>
+                  Required: {progress.nextLevel.requiredMinutes} qualifying
+                  minutes, {progress.nextLevel.requiredRatedCalls} rated calls,
+                  and a {progress.nextLevel.requiredRating.toFixed(1)} 90-day
+                  rating.
+                </Text>
+                <Text style={styles.body}>
+                  {progress.nextLevel.minutesRemaining} qualifying minutes
+                  remaining. All three requirements must be met.
+                </Text>
+              </Card>
             )}
+            <SectionHeader
+              title="Level rules"
+              subtitle="Call minutes and rated calls accumulate; the rating covers the last 90 days."
+            />
+            {rules.map((rule) => (
+              <ListRow
+                description={`${String(rule.requiredMinutes)} minutes · ${String(rule.requiredRatedCalls)} rated calls · ${rule.requiredRating.toFixed(1)} rating`}
+                icon={Star}
+                key={rule.level}
+                meta={`${String(rule.basePayoutPercent)}% base`}
+                title={rule.level}
+              />
+            ))}
           </View>
         )}
       </QueryBoundary>
-    </DataScreenFrame>
+    </ScrollScreen>
   );
 }
 
@@ -3184,32 +3477,6 @@ const styles = StyleSheet.create({
     fontSize: ui.type.title.fontSize,
     lineHeight: ui.type.title.lineHeight,
   },
-  hostRecentCallsActionGroup: {
-    alignItems: 'flex-end',
-    flexShrink: 0,
-    gap: ui.spacing[2],
-    width: 152,
-  },
-  hostRecentCallsContent: {
-    gap: ui.spacing[4],
-    paddingTop: ui.spacing[3],
-  },
-  hostRecentCallsHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-    justifyContent: 'space-between',
-    minHeight: 56,
-  },
-  hostRecentCallsStack: {
-    gap: ui.spacing[3],
-  },
-  hostRecentCallsTitle: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.title.fontSize,
-    lineHeight: ui.type.title.lineHeight,
-  },
   hostPayoutAccountCard: {
     alignItems: 'flex-start',
     flexDirection: 'row',
@@ -3291,10 +3558,6 @@ const styles = StyleSheet.create({
     fontFamily: ui.font.medium,
     fontSize: ui.type.caption.fontSize,
     lineHeight: ui.type.caption.lineHeight,
-  },
-  hostAvatarPresetLabelSelected: {
-    color: ui.color.brand.primaryPressed,
-    fontFamily: ui.font.bold,
   },
   hostBankPrimaryRow: {
     alignItems: 'center',
@@ -3433,25 +3696,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: ui.spacing[4],
   },
-  hostProfileLanguagePill: {
-    backgroundColor: ui.color.brand.primarySoft,
-    borderColor: 'rgba(201,54,116,0.22)',
-    borderRadius: ui.radii.full,
-    borderWidth: 1,
-    paddingHorizontal: ui.spacing[3],
-    paddingVertical: ui.spacing[1],
-  },
-  hostProfileLanguageRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: ui.spacing[2],
-  },
-  hostProfileLanguageText: {
-    color: ui.color.brand.primaryPressed,
-    fontFamily: ui.font.semibold,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-  },
   hostProfileName: {
     color: ui.color.text.primary,
     fontFamily: ui.font.bold,
@@ -3521,124 +3765,6 @@ const styles = StyleSheet.create({
     fontFamily: ui.font.medium,
     fontSize: ui.type.caption.fontSize,
     lineHeight: ui.type.caption.lineHeight,
-  },
-  hostRecentCallCard: {
-    gap: ui.spacing[3],
-    padding: ui.spacing[4],
-  },
-  hostRecentCallCopy: {
-    flex: 1,
-    gap: ui.spacing[2],
-    minWidth: 0,
-  },
-  hostRecentCallEarnings: {
-    alignItems: 'center',
-    backgroundColor: ui.color.brand.primarySoft,
-    borderColor: 'rgba(201,54,116,0.16)',
-    borderRadius: ui.radii.full,
-    borderWidth: 1,
-    flexDirection: 'row',
-    flexShrink: 0,
-    gap: ui.spacing[1],
-    paddingHorizontal: ui.spacing[2],
-    paddingVertical: ui.spacing[1],
-  },
-  hostRecentCallEarningsText: {
-    color: ui.color.brand.primaryPressed,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.caption.fontSize,
-    fontVariant: ['tabular-nums'],
-    lineHeight: ui.type.caption.lineHeight,
-  },
-  hostRecentCallHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-  },
-  hostRecentCallIdentity: {
-    alignItems: 'center',
-    flex: 1,
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-    minWidth: 0,
-  },
-  hostRecentCallList: {
-    gap: ui.spacing[3],
-  },
-  hostRecentCallMetaCopy: {
-    flex: 1,
-    minWidth: 0,
-  },
-  hostRecentCallMetaGrid: {
-    flexDirection: 'row',
-    gap: ui.spacing[2],
-  },
-  hostRecentCallMetaLabel: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.medium,
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  hostRecentCallMetaTile: {
-    alignItems: 'center',
-    backgroundColor: ui.glass.surfaceSoft,
-    borderColor: ui.glass.border,
-    borderRadius: ui.radii.md,
-    borderWidth: 1,
-    flex: 1,
-    flexDirection: 'row',
-    gap: ui.spacing[2],
-    minWidth: 0,
-    padding: ui.spacing[2],
-  },
-  hostRecentCallMetaTileDuration: {
-    flex: 1.28,
-  },
-  hostRecentCallMetaValue: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.semibold,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-  },
-  hostRecentCallModeBadge: {
-    alignSelf: 'flex-start',
-    backgroundColor: ui.color.brand.primarySoft,
-    borderRadius: ui.radii.full,
-    paddingHorizontal: ui.spacing[2],
-    paddingVertical: 3,
-  },
-  hostRecentCallModeText: {
-    color: ui.color.brand.primary,
-    fontFamily: ui.font.semibold,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  hostRecentCallName: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-  },
-  hostRecentCallNotifiedState: {
-    alignItems: 'center',
-    backgroundColor: ui.color.brand.primarySoft,
-    borderColor: 'rgba(201,54,116,0.18)',
-    borderRadius: ui.radii.md,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: ui.spacing[2],
-    justifyContent: 'center',
-    minHeight: ui.minTouch,
-    paddingHorizontal: ui.spacing[3],
-  },
-  hostRecentCallNotifiedText: {
-    color: ui.color.brand.primaryPressed,
-    fontFamily: ui.font.semibold,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-  },
-  hostRecentCallNotifyButton: {
-    width: '100%',
   },
   hostRecentSection: {
     gap: ui.spacing[3],
@@ -3899,30 +4025,6 @@ const styles = StyleSheet.create({
     fontSize: ui.type.body.fontSize,
     lineHeight: ui.type.body.lineHeight,
   },
-  hostWithdrawalPayoutCard: {
-    alignItems: 'flex-start',
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-    padding: ui.spacing[4],
-  },
-  hostWithdrawalPayoutHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: ui.spacing[2],
-  },
-  hostWithdrawalPayoutMeta: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-  },
-  hostWithdrawalPayoutTitle: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-  },
   hostWithdrawalQuickCard: {
     borderColor: 'rgba(201,54,116,0.22)',
     flexBasis: '47%',
@@ -3964,16 +4066,6 @@ const styles = StyleSheet.create({
     fontFamily: ui.font.bold,
     fontSize: ui.type.title.fontSize,
     lineHeight: ui.type.title.lineHeight,
-  },
-  metricGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: ui.spacing[3],
-  },
-  profileCard: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[4],
   },
   pressed: {
     opacity: 0.82,

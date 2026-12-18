@@ -1,3 +1,3 @@
-import { PostCallHistoryScreen } from '@/features/post-call/PostCallScreens';
+import { CallerRecentsScreen } from '@/features/post-call/CallerRecentsScreens';
 
-export default PostCallHistoryScreen;
+export default CallerRecentsScreen;

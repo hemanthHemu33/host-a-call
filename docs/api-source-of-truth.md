@@ -20,12 +20,12 @@ documentation. Do not introduce a parallel root API contract.
 
 ## Runtime endpoints
 
-| Surface | Local address |
-| --- | --- |
-| REST base URL | `http://localhost:4000/api/v1` |
-| Swagger UI | `http://localhost:4000/api/docs` |
-| Health | `GET /api/v1/health` |
-| Readiness | `GET /api/v1/ready` |
+| Surface             | Local address                     |
+| ------------------- | --------------------------------- |
+| REST base URL       | `http://localhost:4000/api/v1`    |
+| Swagger UI          | `http://localhost:4000/api/docs`  |
+| Health              | `GET /api/v1/health`              |
+| Readiness           | `GET /api/v1/ready`               |
 | Socket.IO namespace | `http://localhost:4000/signaling` |
 
 The REST prefix is configurable with the backend-only `API_PREFIX` setting;

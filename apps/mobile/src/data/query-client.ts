@@ -12,6 +12,7 @@ import {
   normalizeApiError,
   type InvalidationScope,
 } from '@connecto/domain';
+import { useAuthStore } from '@/store/auth.store';
 
 export const createMobileQueryClient = () =>
   new QueryClient({
@@ -28,7 +29,17 @@ export const createMobileQueryClient = () =>
     },
   });
 
+export const installAuthQueryIsolation = (queryClient: QueryClientType) =>
+  useAuthStore.subscribe((current, previous) => {
+    if (
+      current.sessionId !== previous.sessionId ||
+      current.role !== previous.role
+    )
+      queryClient.clear();
+  });
+
 export const installReactNativeQueryManagers = () => {
+  focusManager.setFocused(AppState.currentState === 'active');
   const appStateSubscription = AppState.addEventListener('change', (status) => {
     focusManager.setFocused(status === 'active');
   });
@@ -46,9 +57,23 @@ export const invalidateDomainQueries = async (
   queryClient: QueryClientType,
   scope: InvalidationScope,
 ) => {
+  const walletChange = scope === 'payment' || scope === 'wallet';
   await Promise.all(
-    invalidationPolicy[scope].map((queryKey) =>
-      queryClient.invalidateQueries({ queryKey: [...queryKey] }),
+    [
+      ...invalidationPolicy[scope],
+      ...(walletChange ? [['discovery', 'call-target']] : []),
+    ].map((queryKey) =>
+      queryClient.invalidateQueries({
+        queryKey: [...queryKey],
+        ...(walletChange &&
+        queryKey[0] === 'discovery' &&
+        queryKey[1] === 'home'
+          ? {
+              predicate: ({ queryKey: cachedKey }) =>
+                cachedKey.length < 4 || cachedKey[3] === 'context',
+            }
+          : {}),
+      }),
     ),
   );
 };

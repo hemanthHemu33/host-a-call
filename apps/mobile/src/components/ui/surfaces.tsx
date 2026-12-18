@@ -29,7 +29,7 @@ import { GlassBlurLayer, type GlassBlurTint } from './GlassBlurLayer';
 import { ui } from './theme';
 import type { ComponentChildren, IconComponent, UiStyleProps } from './types';
 
-export type GlassSurfaceVariant =
+type GlassSurfaceVariant =
   'floating' | 'modal' | 'standard' | 'strong' | 'subtle';
 type GlassSurfaceShadow = 'card' | 'floating' | 'modal' | 'none' | 'soft';
 
@@ -423,20 +423,21 @@ function decodeSvgDataUri(uri: string | undefined) {
 }
 
 type RankBadgeProps = {
+  label?: string;
   rank: 'bronze' | 'diamond' | 'gold' | 'platinum' | 'silver';
 };
 
-export function RankBadge({ rank }: RankBadgeProps) {
+export function RankBadge({ label, rank }: RankBadgeProps) {
   const token = ui.color.rank[rank];
 
   return (
     <View
-      accessibilityLabel={`${rank} rank`}
+      accessibilityLabel={`${label ?? rank} rank`}
       style={[styles.badge, { backgroundColor: token.background }]}
     >
       <Star color={token.foreground} size={14} />
       <Text style={[styles.badgeText, { color: token.foreground }]}>
-        {rank}
+        {label ?? rank}
       </Text>
     </View>
   );

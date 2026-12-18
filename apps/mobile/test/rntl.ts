@@ -6,6 +6,7 @@ type RenderResult = {
   getByDisplayValue: (value: string) => TestInstance;
   getByRole: (role: string) => TestInstance;
   getByTestId: (testID: string) => TestInstance;
+  queryByTestId: (testID: string) => TestInstance | null;
   getByText: (text: string) => TestInstance;
   unmount: () => void;
 };
@@ -103,6 +104,10 @@ export const render = (element: ReactElement): RenderResult => {
             (instance) => propsOf(instance).testID === testID,
             `Unable to find testID "${testID}".`,
           ),
+    queryByTestId: (testID) =>
+      root.container.queryAll(
+        (instance) => propsOf(instance).testID === testID,
+      )[0] ?? null,
     getByText: (text) =>
       findSingle(
         root.container,
@@ -149,6 +154,11 @@ export const screen = {
     }
 
     return activeResult.getByTestId(testID);
+  },
+  queryByTestId: (testID: string) => {
+    if (activeResult === null)
+      throw new Error('No component is currently rendered.');
+    return activeResult.queryByTestId(testID);
   },
   getByText: (text: string) => {
     if (activeResult === null) {

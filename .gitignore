@@ -26,7 +26,22 @@ apps/mobile/android/
 apps/mobile/ios/
 apps/mobile/google-services.json
 apps/mobile/GoogleService-Info.plist
+apps/mobile/google-services.staging.json
+apps/mobile/GoogleService-Info.staging.plist
 apps/mobile/.samvad-export/
+apps/mobile/.tmp-bonus-web/
+docs/evidence/dev-qa/
 output/pdf/
 tmp/
 Microsoft/Windows/PowerShell/ModuleAnalysisCache
+
+# BEGIN LOCAL CODEX ENGINEERING CONFIGURATION
+# Local instructions and skills are intentionally not shared through Git.
+/AGENTS.md
+/CODING_STANDARDS.md
+/.agents/
+/.codex/
+/CODEX_SETUP_REPORT.md
+# END LOCAL CODEX ENGINEERING CONFIGURATION
+.tmp-test-services/
+.tmp-readiness-*.json

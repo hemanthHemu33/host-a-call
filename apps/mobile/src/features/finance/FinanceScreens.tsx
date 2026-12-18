@@ -1,41 +1,31 @@
+import { SamvadApiError } from '@/features/auth/samvad-auth.api';
+import { CallerPaymentRecoveryRows } from './CallerPaymentRecoveryRows';
+import { RechargeRefundRequestCard } from './RechargeRefundRequestCard';
+import {
+  getCallerPaymentIntent,
+  readCallerPaymentIntent,
+  clearCallerPaymentIntent,
+} from './caller-payment-intent';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   AlertCircle,
   ArrowLeft,
-  ChevronRight,
   CheckCircle2,
   CreditCard,
-  Headset,
-  IndianRupee,
-  Landmark,
-  QrCode,
-  ReceiptText,
+  Gift,
+  History,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
-  Tag,
   TimerReset,
-  UserCheck,
   Wallet,
-  Zap,
   XCircle,
 } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Animated,
-  Easing,
-  Modal,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  type TextStyle,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import {
   normalizeApiError,
-  type Money,
   type Payment,
   type Transaction,
 } from '@connecto/domain';
@@ -44,12 +34,12 @@ import { LottieIllustration } from '@/components/animations/LottieIllustration';
 import { KeyboardScreen, ScrollScreen } from '@/components/layout';
 import { Button } from '@/components/ui/controls';
 import { Banner } from '@/components/ui/feedback';
+import { TextField } from '@/components/ui/fields';
 import { BackHeader } from '@/components/ui/navigation';
 import {
   Card,
   EmptyState,
   ErrorState,
-  GlassSurface,
   Skeleton,
   StatusBadge,
 } from '@/components/ui/surfaces';
@@ -57,303 +47,41 @@ import { ui } from '@/components/ui/theme';
 import { invalidateDomainQueries } from '@/data/query-client';
 import { useHaptics } from '@/motion/MotionProvider';
 import { appRoutes } from '@/navigation/routes';
-
-import { formatCallSafetyDuration } from '../calls/call-safety';
+import { useAuthStore } from '@/store/auth.store';
+import { mobileRuntimeConfig } from '@/config/runtime';
 import {
-  financePaymentAdapter,
-  pollVerifiedPayment,
-  type CheckoutCallback,
-} from './finance.adapters';
+  assertSamvadSessionVersion,
+  getSamvadSessionVersion,
+} from '@/features/auth/samvad-session.storage';
+import { assertOtpRequestActive } from '@/features/auth/otp-request';
+import {
+  useProfileFormSession,
+  useProfileMutationScope,
+} from '@/features/auth/profile-mutation-scope';
+import { isProfileMutationCancelled } from '@/features/auth/profile-request';
+
+import { financePaymentAdapter } from './finance.adapters';
 import {
   createInrMoney,
   detailIdFromParams,
   formatRupees,
+  formatAccountingRupees,
   formatSignedTransactionAmount,
   parsePaymentRouteParams,
   parseRupeeAmount,
   pickPaymentCallReturnParams,
   quickAmountRupees,
   statusTone,
-  terminalKindForPayment,
   transactionTitle,
-  type PaymentMethod,
   type PaymentTerminalKind,
+  terminalKindForPayment,
 } from './finance.models';
 import {
-  mobileDataIds,
-  useCustomerCallsQuery,
   useTransactionsQuery,
   useWalletQuery,
+  useWalletTransactionHistoryQuery,
+  useWalletTransactionDetailQuery,
 } from '../data/mobileDataHooks';
-
-type QueryStateProps<T> = {
-  children: (data: T) => React.ReactNode;
-  empty?: (data: T) => boolean;
-  emptyMessage: string;
-  emptyTitle: string;
-  query: {
-    data: T | undefined;
-    error: unknown;
-    isError: boolean;
-    isPending: boolean;
-    refetch: () => void;
-  };
-  skeletonLines?: number;
-};
-
-type RouteTarget =
-  | string
-  | {
-      params?: Record<string, string>;
-      pathname: string;
-    };
-
-const routeWithReturnTo = (
-  route: RouteTarget,
-  returnTo: string,
-): RouteTarget => {
-  if (typeof route === 'string') {
-    return { params: { returnTo }, pathname: route };
-  }
-
-  return {
-    ...route,
-    params: {
-      ...route.params,
-      returnTo,
-    },
-  };
-};
-
-const customerAddMoneyTransactionsPath = `${appRoutes.customerAddMoney.path}?initialScreen=transactions`;
-
-const transactionDetailReturnPath = (transactionId: string) =>
-  appRoutes.customerTransactionDetail.path.replace(
-    '[transactionId]',
-    encodeURIComponent(transactionId),
-  );
-
-function QueryState<T>({
-  children,
-  empty,
-  emptyMessage,
-  emptyTitle,
-  query,
-  skeletonLines = 4,
-}: QueryStateProps<T>) {
-  if (query.isPending) {
-    return (
-      <Card>
-        <Skeleton lines={skeletonLines} />
-      </Card>
-    );
-  }
-
-  if (query.isError) {
-    const error = normalizeApiError(query.error);
-
-    return (
-      <ErrorState
-        message={error.message}
-        onRetry={query.refetch}
-        title={error.code === 'offline' ? 'Offline' : 'Could not load'}
-      />
-    );
-  }
-
-  if (query.data === undefined || empty?.(query.data) === true) {
-    return <EmptyState message={emptyMessage} title={emptyTitle} />;
-  }
-
-  return <>{children(query.data)}</>;
-}
-
-function moneyTextStyle(extra?: TextStyle): TextStyle[] {
-  return [styles.tabular, extra ?? {}];
-}
-
-function AmountQuickButton({
-  amount,
-  badge,
-  bonusLabel,
-  onSelect,
-  selected,
-}: {
-  amount: number;
-  badge?: string;
-  bonusLabel?: string;
-  onSelect: (amount: number) => void;
-  selected: boolean;
-}) {
-  return (
-    <GlassSurface
-      borderColor={selected ? ui.color.status.info : undefined}
-      contentStyle={styles.glassPressableContent}
-      overlayColor={selected ? 'rgba(62,111,217,0.18)' : undefined}
-      radius={ui.radii.xl}
-      shadow="soft"
-      style={styles.quickAmount}
-      variant="standard"
-    >
-      <Pressable
-        accessibilityLabel={`Add ${formatRupees(createInrMoney(amount * 100))}`}
-        accessibilityRole="button"
-        accessibilityState={{ selected }}
-        onPress={() => {
-          onSelect(amount);
-        }}
-        style={({ pressed }) => [
-          styles.quickAmountPressable,
-          pressed ? styles.pressed : null,
-        ]}
-        testID={`quick-amount-${String(amount)}`}
-      >
-        <View
-          style={[
-            styles.quickAmountContent,
-            badge === undefined ? null : styles.quickAmountContentWithBadge,
-          ]}
-        >
-          <Text
-            style={[
-              styles.quickAmountText,
-              selected ? styles.quickAmountTextSelected : null,
-              ...moneyTextStyle(),
-            ]}
-          >
-            {formatRupees(createInrMoney(amount * 100))}
-          </Text>
-          {bonusLabel === undefined ? null : (
-            <Text style={styles.quickAmountBonus}>{bonusLabel}</Text>
-          )}
-        </View>
-        {badge === undefined ? null : (
-          <View style={styles.quickAmountBadge}>
-            <Text style={styles.quickAmountBadgeText}>{badge}</Text>
-          </View>
-        )}
-      </Pressable>
-    </GlassSurface>
-  );
-}
-
-const rechargePacks = quickAmountRupees.map((amount) => {
-  const extraPercent =
-    amount >= 15_000
-      ? 45
-      : amount >= 1_900
-        ? 40
-        : amount >= 200
-          ? 35
-          : amount >= 140
-            ? 20
-            : amount >= 100
-              ? 15
-              : amount >= 50
-                ? 6
-                : 0;
-
-  return {
-    amount,
-    badge:
-      amount === 140 ? 'Value Pack' : amount === 300 ? 'Popular' : undefined,
-    extraPercent,
-  };
-});
-
-const packCreditPaise = (amountRupees: number) => {
-  const pack = rechargePacks.find((item) => item.amount === amountRupees);
-  const extraPercent = pack?.extraPercent ?? 0;
-
-  return Math.round(amountRupees * 100 * (1 + extraPercent / 100));
-};
-
-const taxPaiseForRecharge = (amountRupees: number) =>
-  Math.round(amountRupees * 100 * 0.28);
-
-const formatDecimalRupees = (amountPaise: number) =>
-  new Intl.NumberFormat('en-IN', {
-    currency: 'INR',
-    maximumFractionDigits: 1,
-    minimumFractionDigits: 0,
-    style: 'currency',
-  }).format(amountPaise / 100);
-
-type IconComponent = typeof Smartphone;
-
-type CouponOption = {
-  description: string;
-  discountPaise: number;
-  id: string;
-  label: string;
-};
-
-const couponOptions = [
-  {
-    description: 'Instant discount on this recharge.',
-    discountPaise: 0,
-    id: 'none',
-    label: 'No coupon',
-  },
-  {
-    description: 'Save Rs 10 on UPI and QR payments.',
-    discountPaise: 1_000,
-    id: 'UPIFAST',
-    label: 'UPIFAST',
-  },
-  {
-    description: 'Save Rs 20 on cards, wallets, or net banking.',
-    discountPaise: 2_000,
-    id: 'PAY20',
-    label: 'PAY20',
-  },
-  {
-    description: 'Welcome offer up to Rs 30.',
-    discountPaise: 3_000,
-    id: 'WELCOME30',
-    label: 'WELCOME30',
-  },
-] as const satisfies readonly CouponOption[];
-
-const getCouponDiscountPaise = (
-  couponId: string,
-  payableBeforeDiscountPaise: number,
-) => {
-  const coupon = couponOptions.find((item) => item.id === couponId);
-
-  if (coupon === undefined || coupon.id === 'none') {
-    return 0;
-  }
-
-  return Math.min(
-    coupon.discountPaise,
-    Math.max(0, payableBeforeDiscountPaise),
-  );
-};
-
-const upiApps = [
-  { label: 'PhonePe', method: 'upi-phonepe' },
-  { label: 'GPay', method: 'upi-google-pay' },
-  { label: 'Paytm', method: 'upi-paytm' },
-  { label: 'BHIM', method: 'upi-bhim' },
-  { label: 'CRED', method: 'upi-cred' },
-] as const satisfies readonly { label: string; method: PaymentMethod }[];
-
-const paymentMethodLabels: Record<PaymentMethod, string> = {
-  card: 'Credit/Debit Card',
-  'net-banking': 'Net Banking',
-  'pay-later': 'Pay Later',
-  qr: 'QR Scan & Pay',
-  upi: 'Any UPI App',
-  'upi-bhim': 'BHIM UPI',
-  'upi-cred': 'CRED UPI',
-  'upi-google-pay': 'Google Pay',
-  'upi-paytm': 'Paytm UPI',
-  'upi-phonepe': 'PhonePe UPI',
-  wallet: 'Wallets',
-};
-
-const isUpiMethod = (method: PaymentMethod) => method.startsWith('upi');
 
 const transactionTimestamp = (iso: string) =>
   new Intl.DateTimeFormat('en-IN', {
@@ -361,782 +89,155 @@ const transactionTimestamp = (iso: string) =>
     hour: 'numeric',
     hour12: true,
     minute: '2-digit',
-    month: '2-digit',
-    year: '2-digit',
-  })
-    .format(new Date(iso))
-    .replace(',', ' -');
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(iso));
 
-const walletTransactionTitle = (transaction: Transaction) => {
-  if (transaction.type === 'wallet-credit') {
-    return `Recharge of ${formatRupees(transaction.amount)}`;
-  }
+const isDebit = (transaction: Transaction) =>
+  transaction.type === 'promotional-recovery' ||
+  transaction.type === 'account-closure-debit' ||
+  transaction.type === 'call-debit' ||
+  transaction.type === 'recharge-refund' ||
+  transaction.type === 'payment-reversal' ||
+  transaction.type === 'debt-repayment' ||
+  transaction.type === 'withdrawal-debit';
 
-  return transactionTitle(transaction);
-};
+function TransactionCard({ transaction }: { transaction: Transaction }) {
+  const router = useRouter();
 
-function WalletRechargeHeader({
-  action,
-  onAction,
-  onBack,
-  title,
-}: {
-  action?: 'help' | 'transactions';
-  onAction?: () => void;
-  onBack: () => void;
-  title: string;
-}) {
-  return (
-    <View style={styles.walletHeaderRow}>
-      <View style={styles.walletHeaderTitleRow}>
-        <Pressable
-          accessibilityLabel="Go back"
-          accessibilityRole="button"
-          hitSlop={ui.hitSlop}
-          onPress={onBack}
-          style={({ pressed }) => [
-            styles.walletBackButton,
-            pressed ? styles.pressed : null,
-          ]}
-        >
-          <ArrowLeft color={ui.color.text.primary} size={26} />
-        </Pressable>
-        <Text accessibilityRole="header" style={styles.walletHeaderTitle}>
-          {title}
-        </Text>
-      </View>
-      {action === undefined ? null : (
-        <Pressable
-          accessibilityLabel={
-            action === 'transactions' ? 'Open transactions' : 'Open help'
-          }
-          accessibilityRole="button"
-          hitSlop={ui.hitSlop}
-          onPress={onAction}
-          style={({ pressed }) => [
-            action === 'transactions'
-              ? styles.transactionsPill
-              : styles.helpIconButton,
-            pressed ? styles.pressed : null,
-          ]}
-        >
-          {action === 'transactions' ? (
-            <>
-              <ReceiptText color={ui.color.status.info} size={20} />
-              <Text style={styles.transactionsPillText}>Transactions</Text>
-            </>
-          ) : (
-            <Headset color={ui.color.text.primary} size={26} />
-          )}
-        </Pressable>
-      )}
-    </View>
-  );
-}
-
-function WalletBalanceStrip({
-  balance,
-  loading,
-}: {
-  balance?: Money;
-  loading: boolean;
-}) {
-  return (
-    <Card style={styles.walletBalanceStrip} variant="strong">
-      <Text style={styles.walletBalanceLabel}>My Balance</Text>
-      <Text style={styles.walletBalanceValue}>
-        {loading || balance === undefined ? 'Loading' : formatRupees(balance)}
-      </Text>
-    </Card>
-  );
-}
-
-function WalletHomeStyleActionButton({
-  disabled,
-  onPress,
-  testID,
-  title,
-}: {
-  disabled: boolean;
-  onPress: () => void;
-  testID: string;
-  title: string;
-}) {
   return (
     <Pressable
-      accessibilityLabel={title}
+      accessibilityLabel={`${transactionTitle(transaction)}, ${formatSignedTransactionAmount(transaction)}`}
       accessibilityRole="button"
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      hitSlop={ui.hitSlop}
-      onPress={onPress}
+      onPress={() => {
+        router.push(
+          appRoutes.customerTransactionDetail.path.replace(
+            '[transactionId]',
+            encodeURIComponent(transaction.id),
+          ) as never,
+        );
+      }}
       style={({ pressed }) => [
-        styles.walletHomeActionButton,
+        styles.transactionPressable,
         pressed ? styles.pressed : null,
-        disabled ? styles.walletHomeActionButtonDisabled : null,
       ]}
-      testID={testID}
+      testID={`transaction-${transaction.id}`}
     >
-      <Text style={styles.walletHomeActionText}>{title}</Text>
+      <View style={styles.transactionCopy}>
+        <Text style={styles.transactionTitle}>
+          {transactionTitle(transaction)}
+        </Text>
+        <Text style={styles.meta}>
+          {transactionTimestamp(transaction.occurredAtIso)}
+        </Text>
+      </View>
+      <View style={styles.transactionAmountWrap}>
+        <Text
+          style={[
+            styles.transactionAmount,
+            isDebit(transaction) ? styles.debit : styles.credit,
+          ]}
+        >
+          {formatSignedTransactionAmount(transaction)}
+        </Text>
+        <StatusBadge
+          label={transaction.status}
+          tone={statusTone(transaction.status)}
+        />
+      </View>
     </Pressable>
   );
 }
 
-function TrustStrip() {
-  const items = [
-    { Icon: UserCheck, label: 'Verified Experts' },
-    { Icon: ShieldCheck, label: '100% Safe' },
-    { Icon: Landmark, label: 'Bank Approved' },
-  ] as const;
+function TransactionsList({ onBack }: { onBack: () => void }) {
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  const mockMode = mobileRuntimeConfig.providerMode === 'mock';
+  const legacy = useTransactionsQuery(mockMode);
+  const history = useWalletTransactionHistoryQuery();
+  const items = mockMode
+    ? legacy.data
+    : history.data?.pages.flatMap((page) => page.items);
+  const isPending = mockMode ? legacy.isPending : history.isPending;
+  const isError = mockMode ? legacy.isError : history.isError && !history.data;
+  const error = mockMode ? legacy.error : history.error;
 
-  return (
-    <View style={styles.trustStrip}>
-      {items.map(({ Icon, label }, index) => (
-        <View key={label} style={styles.trustItemWrap}>
-          {index === 0 ? null : <View style={styles.trustDivider} />}
-          <View style={styles.trustItem}>
-            <Icon color={ui.color.text.primary} size={30} strokeWidth={2.1} />
-            <Text style={styles.trustLabel}>{label}</Text>
-          </View>
-        </View>
-      ))}
-    </View>
-  );
-}
-
-function WalletTransactionCard({ transaction }: { transaction: Transaction }) {
-  const credit =
-    transaction.type === 'wallet-credit' ||
-    transaction.type === 'referral-credit';
-
-  return (
-    <Card style={styles.walletTransactionCard} variant="standard">
-      <View style={styles.walletTransactionCopy}>
-        <Text numberOfLines={1} style={styles.walletTransactionTitle}>
-          {walletTransactionTitle(transaction)}
-        </Text>
-        <Text numberOfLines={1} style={styles.walletTransactionMeta}>
-          {transactionTimestamp(transaction.occurredAtIso)} · Txn ID:{' '}
-          {transaction.referenceId.replace(/\D/g, '').slice(-8) ||
-            transaction.referenceId}
-        </Text>
-      </View>
-      <Text
-        style={[
-          styles.walletTransactionAmount,
-          credit ? styles.creditText : styles.walletDebitText,
-        ]}
-      >
-        {formatSignedTransactionAmount(transaction)}
-      </Text>
-    </Card>
-  );
-}
-
-function TransactionsView({
-  onBack,
-  onSupport,
-  transactions,
-}: {
-  onBack: () => void;
-  onSupport: () => void;
-  transactions: Transaction[] | undefined;
-}) {
   return (
     <>
-      <WalletRechargeHeader
-        action="help"
-        onAction={onSupport}
-        onBack={onBack}
-        title="Transactions"
-      />
-      {transactions === undefined ? (
-        <Card variant="standard">
-          <Skeleton lines={6} />
+      <BackHeader onPress={onBack} title="Transactions" />
+      {!mockMode ? <CallerPaymentRecoveryRows /> : null}
+      {!mockMode && (sessionId === null || role !== 'customer') ? (
+        <ErrorState
+          title="Caller sign-in required"
+          message="Sign in as a Caller to view transactions."
+        />
+      ) : isPending ? (
+        <Card>
+          <Skeleton lines={5} />
         </Card>
-      ) : transactions.length === 0 ? (
+      ) : isError ? (
+        <ErrorState
+          message={normalizeApiError(error).message}
+          onRetry={() => {
+            if (mockMode) void legacy.refetch();
+            else void history.refetch();
+          }}
+          title="Could not load transactions"
+        />
+      ) : items?.length === 0 ? (
         <EmptyState
-          message="Recharge and call ledger entries will appear here."
+          message="Your verified wallet activity will appear here."
           title="No transactions yet"
         />
       ) : (
-        <View style={styles.walletTransactionStack}>
-          {transactions.slice(0, 8).map((transaction) => (
-            <WalletTransactionCard
-              key={transaction.id}
-              transaction={transaction}
-            />
+        <View style={styles.stack}>
+          {items?.map((transaction) => (
+            <Card key={transaction.id} style={styles.transactionCard}>
+              <TransactionCard transaction={transaction} />
+            </Card>
           ))}
+          {!mockMode && history.isFetchNextPageError ? (
+            <ErrorState
+              title="Could not load more transactions"
+              message={normalizeApiError(history.error).message}
+              onRetry={() => {
+                void history.fetchNextPage();
+              }}
+            />
+          ) : null}
+          {!mockMode && history.hasNextPage && !history.isFetchNextPageError ? (
+            <Button
+              title="Load more"
+              variant="secondary"
+              loading={history.isFetchingNextPage}
+              onPress={() => {
+                void history.fetchNextPage();
+              }}
+              testID="load-more-transactions"
+            />
+          ) : null}
         </View>
       )}
     </>
-  );
-}
-
-function PaymentMethodOption({
-  Icon,
-  label,
-  onPress,
-  selected = false,
-  subtitle,
-}: {
-  Icon: IconComponent;
-  label: string;
-  onPress: () => void;
-  selected?: boolean;
-  subtitle?: string;
-}) {
-  return (
-    <GlassSurface
-      borderColor={selected ? ui.color.brand.primary : undefined}
-      contentStyle={styles.glassPressableContent}
-      overlayColor={selected ? 'rgba(201,54,116,0.18)' : undefined}
-      radius={ui.radii.xl}
-      shadow="soft"
-      style={styles.paymentMethodRow}
-      variant="standard"
-    >
-      <Pressable
-        accessibilityLabel={label}
-        accessibilityRole="button"
-        accessibilityState={{ selected }}
-        onPress={onPress}
-        style={({ pressed }) => [
-          styles.paymentMethodPressable,
-          pressed ? styles.pressed : null,
-        ]}
-      >
-        <View style={styles.paymentMethodRowContent}>
-          <Icon
-            color={selected ? ui.color.brand.primary : ui.color.status.info}
-            size={28}
-            strokeWidth={2.2}
-          />
-          <View style={styles.paymentMethodCopy}>
-            <Text style={styles.paymentMethodLabel}>{label}</Text>
-            {subtitle === undefined ? null : (
-              <Text style={styles.paymentMethodSubtitle}>{subtitle}</Text>
-            )}
-          </View>
-          {selected ? (
-            <CheckCircle2 color={ui.color.brand.primary} size={26} />
-          ) : (
-            <ChevronRight color={ui.color.text.primary} size={26} />
-          )}
-        </View>
-      </Pressable>
-    </GlassSurface>
-  );
-}
-
-function UpiAppButton({
-  label,
-  onPress,
-  selected,
-}: {
-  label: string;
-  onPress: () => void;
-  selected: boolean;
-}) {
-  return (
-    <Pressable
-      accessibilityLabel={`Pay with ${label}`}
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.upiAppItem,
-        pressed ? styles.pressed : null,
-      ]}
-    >
-      <View
-        style={[styles.upiAppIcon, selected ? styles.upiAppIconSelected : null]}
-      >
-        <Text style={styles.upiAppInitial}>{label.slice(0, 1)}</Text>
-        {selected ? (
-          <View style={styles.upiAppCheck}>
-            <CheckCircle2 color={ui.color.status.info} size={17} />
-          </View>
-        ) : null}
-      </View>
-      <Text style={styles.upiAppLabel}>{label}</Text>
-    </Pressable>
-  );
-}
-
-function CouponModal({
-  onApply,
-  onDismiss,
-  payableBeforeDiscountPaise,
-  selectedCouponId,
-  visible,
-}: {
-  onApply: (couponId: string) => void;
-  onDismiss: () => void;
-  payableBeforeDiscountPaise: number;
-  selectedCouponId: string;
-  visible: boolean;
-}) {
-  return (
-    <Modal animationType="slide" transparent visible={visible}>
-      <View style={styles.couponOverlay}>
-        <Pressable
-          accessibilityLabel="Close coupons"
-          accessibilityRole="button"
-          onPress={onDismiss}
-          style={StyleSheet.absoluteFill}
-        />
-        <GlassSurface
-          radius={ui.radii.xxl}
-          shadow="floating"
-          style={styles.couponSheet}
-          variant="modal"
-        >
-          <View style={styles.couponHandle} />
-          <Text style={styles.couponTitle}>Available Coupons</Text>
-          <View style={styles.couponStack}>
-            {couponOptions.map((coupon) => {
-              const discountPaise = getCouponDiscountPaise(
-                coupon.id,
-                payableBeforeDiscountPaise,
-              );
-              const selected = selectedCouponId === coupon.id;
-
-              return (
-                <Pressable
-                  accessibilityLabel={`Apply ${coupon.label}`}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  key={coupon.id}
-                  onPress={() => {
-                    onApply(coupon.id);
-                  }}
-                  style={({ pressed }) => [
-                    styles.couponCard,
-                    selected ? styles.couponCardSelected : null,
-                    pressed ? styles.pressed : null,
-                  ]}
-                >
-                  <View style={styles.couponCodeWrap}>
-                    <Tag color={ui.color.brand.primary} size={20} />
-                    <Text style={styles.couponCode}>{coupon.label}</Text>
-                  </View>
-                  <Text style={styles.couponDescription}>
-                    {coupon.description}
-                  </Text>
-                  <View style={styles.couponFooter}>
-                    <Text style={styles.couponSaving}>
-                      {discountPaise === 0
-                        ? 'No discount'
-                        : `Save ${formatRupees(createInrMoney(discountPaise))}`}
-                    </Text>
-                    <Text style={styles.couponApply}>
-                      {selected ? 'Applied' : 'Apply'}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-        </GlassSurface>
-      </View>
-    </Modal>
-  );
-}
-
-function PaymentMethodView({
-  amountRupees,
-  cashbackPaise,
-  couponDiscountPaise,
-  createOrderPending,
-  method,
-  onBack,
-  onMethodChange,
-  onOpenCoupons,
-  payablePaise,
-  payableBeforeDiscountPaise,
-  selectedCouponId,
-}: {
-  amountRupees: number;
-  cashbackPaise: number;
-  couponDiscountPaise: number;
-  createOrderPending: boolean;
-  method: PaymentMethod;
-  onBack: () => void;
-  onMethodChange: (method: PaymentMethod) => void;
-  onOpenCoupons: () => void;
-  payablePaise: number;
-  payableBeforeDiscountPaise: number;
-  selectedCouponId: string;
-}) {
-  const taxPaise = taxPaiseForRecharge(amountRupees);
-  const rechargePaise = amountRupees * 100;
-  const selectedCoupon = couponOptions.find(
-    (coupon) => coupon.id === selectedCouponId,
-  );
-
-  return (
-    <>
-      <WalletRechargeHeader onBack={onBack} title="Select Payment Method" />
-      <Card style={styles.paymentBreakdownCard} variant="strong">
-        <View style={styles.breakdownLine}>
-          <Text style={styles.breakdownText}>Recharge Amount</Text>
-          <Text style={styles.breakdownText}>
-            {formatRupees(createInrMoney(rechargePaise))}
-          </Text>
-        </View>
-        <View style={styles.breakdownLine}>
-          <Text style={[styles.breakdownText, styles.dottedText]}>
-            Taxes and other charges
-          </Text>
-          <Text style={styles.breakdownText}>
-            {formatDecimalRupees(taxPaise)}
-          </Text>
-        </View>
-        <View style={styles.breakdownDivider} />
-        <View style={styles.breakdownLine}>
-          <Text style={styles.payableLabel}>Payable Amount</Text>
-          <Text style={styles.payableValue}>
-            {formatDecimalRupees(payablePaise)}
-          </Text>
-        </View>
-      </Card>
-
-      <PaymentMethodOption
-        Icon={Tag}
-        label={
-          couponDiscountPaise > 0
-            ? `${selectedCoupon?.label ?? 'Coupon'} applied`
-            : 'View All Coupons'
-        }
-        onPress={onOpenCoupons}
-        selected={couponDiscountPaise > 0}
-        subtitle={
-          couponDiscountPaise > 0
-            ? `Saved ${formatRupees(createInrMoney(couponDiscountPaise))}`
-            : 'Apply a coupon before payment.'
-        }
-      />
-
-      <Card style={styles.cashbackNotice} variant="standard">
-        <CheckCircle2 color={ui.color.status.success} size={28} />
-        <Text style={styles.cashbackNoticeText}>
-          You will get {formatRupees(createInrMoney(cashbackPaise))} in this
-          recharge
-        </Text>
-      </Card>
-
-      <Card style={styles.upiCard} variant="standard">
-        <View style={styles.upiHeader}>
-          <View style={styles.upiLogoMark}>
-            <Text style={styles.upiLogoText}>UPI</Text>
-          </View>
-          <Text style={styles.upiTitle}>Pay by any UPI app</Text>
-          <View style={styles.fastestTag}>
-            <Zap color={ui.color.status.info} size={16} />
-            <Text style={styles.fastestText}>Fastest</Text>
-          </View>
-        </View>
-        <Text style={styles.upiPreference}>Preferred by 95% Users</Text>
-        <View style={styles.upiAppsRow}>
-          {upiApps.map((app) => (
-            <UpiAppButton
-              key={app.method}
-              label={app.label}
-              onPress={() => {
-                onMethodChange(app.method);
-              }}
-              selected={method === app.method}
-            />
-          ))}
-        </View>
-      </Card>
-
-      <PaymentMethodOption
-        Icon={QrCode}
-        label="QR to Scan & Pay"
-        onPress={() => {
-          onMethodChange('qr');
-        }}
-        selected={method === 'qr'}
-        subtitle="Scan using any UPI or banking app."
-      />
-      <PaymentMethodOption
-        Icon={CreditCard}
-        label="Pay using Credit/Debit Card"
-        onPress={() => {
-          onMethodChange('card');
-        }}
-        selected={method === 'card'}
-        subtitle="Visa, Mastercard, RuPay, credit and debit cards."
-      />
-      <PaymentMethodOption
-        Icon={Landmark}
-        label="Net Banking"
-        onPress={() => {
-          onMethodChange('net-banking');
-        }}
-        selected={method === 'net-banking'}
-        subtitle="Choose your bank and complete secure login."
-      />
-      <PaymentMethodOption
-        Icon={Wallet}
-        label="Wallets"
-        onPress={() => {
-          onMethodChange('wallet');
-        }}
-        selected={method === 'wallet'}
-        subtitle="Paytm Wallet, Amazon Pay, Mobikwik, and other wallets."
-      />
-      <PaymentMethodOption
-        Icon={IndianRupee}
-        label="Pay Later"
-        onPress={() => {
-          onMethodChange('pay-later');
-        }}
-        selected={method === 'pay-later'}
-        subtitle="LazyPay, Simpl, ICICI PayLater, and provider options."
-      />
-      <TrustStrip />
-
-      {couponDiscountPaise > 0 ? (
-        <Text style={styles.paymentMethodSubtitle}>
-          Coupon reduced payable amount from{' '}
-          {formatDecimalRupees(payableBeforeDiscountPaise)} to{' '}
-          {formatDecimalRupees(payablePaise)}.
-        </Text>
-      ) : null}
-
-      {createOrderPending ? (
-        <Text style={styles.paymentMethodSubtitle}>
-          Preparing secure checkout...
-        </Text>
-      ) : null}
-    </>
-  );
-}
-
-function CashbackModal({
-  cashbackPaise,
-  onDismiss,
-  visible,
-}: {
-  cashbackPaise: number;
-  onDismiss: () => void;
-  visible: boolean;
-}) {
-  const confetti = [
-    ['#b8326a', 20, 42, 28],
-    ['#f06f5f', 220, 70, -24],
-    ['#3867d6', 50, 156, 12],
-    ['#22a06b', 238, 172, -8],
-    ['#9a5b08', 190, 28, 8],
-    ['#b8326a', 258, 112, -18],
-  ] as const;
-  const [entrance] = useState(() => new Animated.Value(0));
-  const [sparkle] = useState(() => new Animated.Value(0));
-
-  useEffect(() => {
-    if (!visible) {
-      entrance.setValue(0);
-      sparkle.setValue(0);
-      return;
-    }
-
-    entrance.setValue(0);
-    sparkle.setValue(0);
-    const animation = Animated.parallel([
-      Animated.sequence([
-        Animated.timing(entrance, {
-          duration: 260,
-          easing: Easing.out(Easing.cubic),
-          toValue: 1,
-          useNativeDriver: true,
-        }),
-        Animated.spring(entrance, {
-          damping: 7,
-          mass: 0.8,
-          stiffness: 160,
-          toValue: 1.04,
-          useNativeDriver: true,
-        }),
-        Animated.spring(entrance, {
-          damping: 9,
-          mass: 0.7,
-          stiffness: 180,
-          toValue: 1,
-          useNativeDriver: true,
-        }),
-      ]),
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(sparkle, {
-            duration: 420,
-            easing: Easing.inOut(Easing.quad),
-            toValue: 1,
-            useNativeDriver: true,
-          }),
-          Animated.timing(sparkle, {
-            duration: 420,
-            easing: Easing.inOut(Easing.quad),
-            toValue: 0,
-            useNativeDriver: true,
-          }),
-        ]),
-        { iterations: 3 },
-      ),
-    ]);
-
-    animation.start();
-
-    return () => {
-      animation.stop();
-    };
-  }, [entrance, sparkle, visible]);
-
-  return (
-    <Modal
-      animationType="fade"
-      onRequestClose={onDismiss}
-      statusBarTranslucent
-      transparent
-      visible={visible}
-    >
-      <View style={styles.cashbackOverlay}>
-        <Animated.View
-          style={[
-            styles.cashbackModalMotion,
-            {
-              opacity: entrance,
-              transform: [
-                {
-                  translateY: entrance.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [36, 0],
-                  }),
-                },
-                {
-                  scale: entrance.interpolate({
-                    inputRange: [0, 0.72, 1],
-                    outputRange: [0.76, 1.08, 1],
-                  }),
-                },
-              ],
-            },
-          ]}
-        >
-          <GlassSurface
-            shadow="modal"
-            style={styles.cashbackModalCard}
-            variant="modal"
-          >
-            <View style={styles.cashbackAnimationArea}>
-              {confetti.map(([color, left, top, rotate], index) => (
-                <Animated.View
-                  key={`${color}-${String(index)}`}
-                  style={[
-                    styles.confettiPiece,
-                    {
-                      backgroundColor: color,
-                      left,
-                      top,
-                      opacity: entrance,
-                      transform: [
-                        {
-                          translateY: entrance.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [28 + index * 4, -20 - index * 8],
-                          }),
-                        },
-                        {
-                          rotate: sparkle.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [
-                              `${String(rotate)}deg`,
-                              `${String(rotate + 110)}deg`,
-                            ],
-                          }),
-                        },
-                        {
-                          scale: entrance.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [0.4, 1],
-                          }),
-                        },
-                      ],
-                    },
-                  ]}
-                />
-              ))}
-              <Animated.View
-                style={[
-                  styles.cashbackMedal,
-                  {
-                    transform: [
-                      {
-                        rotate: sparkle.interpolate({
-                          inputRange: [0, 1],
-                          outputRange: ['-4deg', '4deg'],
-                        }),
-                      },
-                      {
-                        scale: sparkle.interpolate({
-                          inputRange: [0, 1],
-                          outputRange: [1, 1.08],
-                        }),
-                      },
-                    ],
-                  },
-                ]}
-              >
-                <SparkleBurst />
-                <Text style={styles.cashbackModalExtra}>Unlocked Extra</Text>
-                <Text style={styles.cashbackModalAmount}>
-                  {formatRupees(createInrMoney(cashbackPaise))}
-                </Text>
-              </Animated.View>
-            </View>
-            <Text style={styles.cashbackModalBody}>Cashback applied!</Text>
-            <Text style={styles.cashbackModalSubcopy}>
-              Your recharge pack now carries bonus value.
-            </Text>
-            <Button
-              onPress={onDismiss}
-              style={styles.cashbackModalButton}
-              title="Continue"
-            />
-          </GlassSurface>
-        </Animated.View>
-      </View>
-    </Modal>
-  );
-}
-
-function SparkleBurst() {
-  return (
-    <View style={styles.sparkleBurst} pointerEvents="none">
-      {Array.from({ length: 10 }).map((_, index) => (
-        <View
-          key={String(index)}
-          style={[
-            styles.sparkleDot,
-            {
-              transform: [
-                { rotate: `${String(index * 36)}deg` },
-                { translateY: -54 },
-              ],
-            },
-          ]}
-        />
-      ))}
-    </View>
   );
 }
 
 export function AddMoneyScreen() {
+  const owner = useProfileFormSession();
+  return (
+    <AddMoneyFlow
+      key={`${owner.userId ?? ''}:${owner.role ?? ''}:${String(owner.version)}`}
+      owner={owner}
+    />
+  );
+}
+function AddMoneyFlow({
+  owner,
+}: {
+  owner: ReturnType<typeof useProfileFormSession>;
+}) {
   const params = useLocalSearchParams<{
     amountRupees?: string;
-    callGraceEndsAtIso?: string;
     discoveryAutoConnect?: string;
     discoveryHostId?: string;
     discoveryHostLanguage?: string;
@@ -1148,273 +249,314 @@ export function AddMoneyScreen() {
     returnTo?: string;
   }>();
   const router = useRouter();
+  const accountId = owner.userId;
+  const creation = useProfileMutationScope(
+    accountId,
+    'customer',
+    owner.version,
+  );
   const queryClient = useQueryClient();
   const wallet = useWalletQuery();
-  const transactions = useTransactionsQuery();
-  const [selectedAmount, setSelectedAmount] = useState(
-    Number(params.amountRupees ?? '140'),
+  const debtBalance = wallet.data?.debtBalance;
+  const pendingCashRestoration = wallet.data?.pendingCashRestoration;
+  const initialAmount = parseRupeeAmount(params.amountRupees ?? '100');
+  const [amountText, setAmountText] = useState(
+    initialAmount.kind === 'valid' ? String(initialAmount.rupees) : '100',
   );
-  const [method, setMethod] = useState<PaymentMethod>('upi');
-  const [screen, setScreen] = useState<'payment' | 'transactions' | 'wallet'>(
-    params.initialScreen === 'payment' ? 'payment' : 'wallet',
+  const [showTransactions, setShowTransactions] = useState(
+    params.initialScreen === 'transactions',
   );
-  const [couponVisible, setCouponVisible] = useState(false);
-  const [selectedCouponId, setSelectedCouponId] = useState('none');
-  const [cashbackVisible, setCashbackVisible] = useState(false);
-  const [graceNowMs, setGraceNowMs] = useState(() => Date.now());
-  const callGraceRemainingMs =
-    params.callGraceEndsAtIso === undefined
-      ? null
-      : Math.max(0, new Date(params.callGraceEndsAtIso).getTime() - graceNowMs);
-  const amountValidation = parseRupeeAmount(String(selectedAmount));
-  const cashbackPaise = packCreditPaise(selectedAmount);
-  const taxPaise = taxPaiseForRecharge(selectedAmount);
-  const payableBeforeDiscountPaise = selectedAmount * 100 + taxPaise;
-  const couponDiscountPaise = getCouponDiscountPaise(
-    selectedCouponId,
-    payableBeforeDiscountPaise,
-  );
-  const payablePaise = Math.max(
-    0,
-    payableBeforeDiscountPaise - couponDiscountPaise,
-  );
-  const createOrder = useMutation({
-    mutationFn: (money: Money) =>
-      financePaymentAdapter.createOrder({
-        amount: money,
-        customerId: mobileDataIds.customerId,
-        method,
-      }),
-    onSuccess: async (payment) => {
-      await invalidateDomainQueries(queryClient, 'payment');
-      router.replace({
-        params: {
-          amountPaise: String(payment.amount.amountPaise),
-          ...pickPaymentCallReturnParams(params),
-          method,
-          origin: params.origin ?? 'add-money',
-          paymentId: payment.id,
-          returnTo: params.returnTo ?? appRoutes.customerAddMoney.path,
-        },
-        pathname: appRoutes.customerPaymentStates.path,
+  const transactions = useTransactionsQuery(!showTransactions);
+  const [intentLoading, setIntentLoading] = useState(accountId !== null);
+  const [intentError, setIntentError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (!accountId) return;
+    void readCallerPaymentIntent(accountId)
+      .then((intent) => {
+        if (active && intent) setAmountText(String(intent.amountPaise / 100));
+      })
+      .catch((cause: unknown) => {
+        if (active)
+          setIntentError(
+            cause instanceof Error
+              ? cause.message
+              : 'Previous recharge request unavailable.',
+          );
+      })
+      .finally(() => {
+        if (active) setIntentLoading(false);
       });
+    return () => {
+      active = false;
+    };
+  }, [accountId]);
+  const amountValidation = parseRupeeAmount(amountText);
+  const createOrder = useMutation({
+    retry: false,
+    gcTime: 0,
+    mutationFn: async () => {
+      if (amountValidation.kind === 'invalid') {
+        throw new Error(amountValidation.message);
+      }
+
+      const task = creation.begin();
+      if (!task) return;
+      let requestId: string | undefined;
+      try {
+        const intent = await getCallerPaymentIntent(
+          task.userId,
+          amountValidation.money.amountPaise,
+        );
+        requestId = intent.requestId;
+        task.assertCurrent();
+        const payment = await financePaymentAdapter.createOrder({
+          amount: amountValidation.money,
+          method: 'upi',
+          requestId: intent.requestId,
+          accountId: task.userId,
+          sessionVersion: owner.version,
+          signal: task.signal,
+        });
+        task.assertCurrent();
+        if (
+          payment.customerId !== task.userId ||
+          payment.amount.amountPaise !== intent.amountPaise
+        )
+          throw new Error('The recharge response did not match this request.');
+        await clearCallerPaymentIntent(task.userId, intent.requestId);
+        task.assertCurrent();
+        await invalidateDomainQueries(queryClient, 'payment');
+        task.assertCurrent();
+        router.replace({
+          params: {
+            amountPaise: String(payment.amount.amountPaise),
+            ...pickPaymentCallReturnParams({
+              discoveryAutoConnect: params.discoveryAutoConnect,
+              discoveryHostId: params.discoveryHostId,
+              discoveryHostLanguage: params.discoveryHostLanguage,
+              discoveryHostName: params.discoveryHostName,
+              discoveryHostRank: params.discoveryHostRank,
+              discoveryInitialState: params.discoveryInitialState,
+            }),
+            method: 'upi',
+            origin: params.origin ?? 'add-money',
+            paymentId: payment.id,
+            providerOrderId: payment.providerOrderId,
+            razorpayKeyId: payment.checkoutKeyId,
+            returnTo: params.returnTo ?? appRoutes.customerAddMoney.path,
+          },
+          pathname: appRoutes.customerPaymentStates.path,
+        });
+      } catch (cause) {
+        if (
+          cause instanceof SamvadApiError &&
+          cause.status === 422 &&
+          requestId &&
+          task.isCurrent()
+        )
+          await clearCallerPaymentIntent(task.userId, requestId);
+        throw cause;
+      } finally {
+        task.finish();
+      }
     },
   });
 
-  useEffect(() => {
-    if (params.callGraceEndsAtIso === undefined) {
-      return;
-    }
-
-    const intervalId = setInterval(() => {
-      setGraceNowMs(Date.now());
-    }, 1_000);
-
-    return () => {
-      clearInterval(intervalId);
-    };
-  }, [params.callGraceEndsAtIso]);
-
-  const submitDisabled =
-    amountValidation.kind === 'invalid' || createOrder.isPending;
-  const startPayment = () => {
-    if (amountValidation.kind === 'valid') {
-      createOrder.mutate(createInrMoney(payablePaise));
-    }
-  };
+  if (showTransactions) {
+    return (
+      <ScrollScreen testID="wallet-transactions-screen">
+        <TransactionsList
+          onBack={() => {
+            setShowTransactions(false);
+          }}
+        />
+      </ScrollScreen>
+    );
+  }
 
   return (
     <KeyboardScreen
       bottomAction={
-        screen === 'transactions' ? undefined : (
-          <View style={styles.walletBottomAction}>
-            {screen === 'wallet' ? (
-              <Text style={styles.walletBottomCashback}>
-                Get{' '}
-                {formatRupees(
-                  createInrMoney(
-                    Math.max(0, cashbackPaise - selectedAmount * 100),
-                  ),
-                )}{' '}
-                Extra cashback on this pack
-              </Text>
-            ) : null}
-            {screen === 'wallet' ? (
-              <WalletHomeStyleActionButton
-                disabled={submitDisabled}
-                onPress={() => {
-                  setScreen('payment');
-                  setCashbackVisible(true);
-                }}
-                testID="start-payment"
-                title="Add Balance"
-              />
-            ) : (
-              <Button
-                disabled={submitDisabled}
-                loading={createOrder.isPending}
-                onPress={startPayment}
-                testID="start-payment"
-                title={`Pay ${formatDecimalRupees(payablePaise)}`}
-              />
-            )}
-          </View>
-        )
+        <Button
+          disabled={
+            intentLoading ||
+            intentError !== null ||
+            amountValidation.kind === 'invalid'
+          }
+          icon={CreditCard}
+          loading={createOrder.isPending}
+          onPress={() => {
+            createOrder.mutate();
+          }}
+          testID="start-payment"
+          title={
+            amountValidation.kind === 'valid'
+              ? `Add ${formatRupees(amountValidation.money)}`
+              : 'Add money'
+          }
+        />
       }
-      contentStyle={styles.walletScreenContent}
+      contentStyle={styles.screenContent}
       testID="add-money-screen"
     >
-      {screen === 'transactions' ? (
-        <TransactionsView
-          onBack={() => {
-            setScreen('wallet');
+      <BackHeader
+        onPress={() => {
+          router.replace(
+            (params.returnTo ?? appRoutes.customerHome.path) as never,
+          );
+        }}
+        title="Wallet"
+      />
+
+      <Card style={styles.balanceCard} variant="strong">
+        <View style={styles.balanceIcon}>
+          <Wallet color={ui.color.brand.primary} size={28} />
+        </View>
+        <View style={styles.balanceCopy}>
+          <Text style={styles.meta}>Available balance</Text>
+          {wallet.isPending ? (
+            <Skeleton lines={1} />
+          ) : wallet.isError ? (
+            <Text style={styles.balanceError}>Unavailable</Text>
+          ) : (
+            <Text style={styles.balanceValue}>
+              {formatRupees(wallet.data.balance)}
+            </Text>
+          )}
+        </View>
+        <Button
+          compact
+          icon={History}
+          onPress={() => {
+            setShowTransactions(true);
           }}
-          onSupport={() => {
-            router.push(
-              routeWithReturnTo(
-                appRoutes.customerSupport.path,
-                customerAddMoneyTransactionsPath,
-              ),
-            );
-          }}
-          transactions={transactions.data}
+          title="History"
+          variant="secondary"
         />
-      ) : screen === 'payment' ? (
-        <PaymentMethodView
-          amountRupees={selectedAmount}
-          cashbackPaise={cashbackPaise}
-          couponDiscountPaise={couponDiscountPaise}
-          createOrderPending={createOrder.isPending}
-          method={method}
-          onBack={() => {
-            setScreen('wallet');
+      </Card>
+
+      {wallet.isError ? (
+        <Banner
+          message={normalizeApiError(wallet.error).message}
+          title="Balance unavailable"
+          tone="warning"
+        />
+      ) : null}
+
+      {!wallet.isError && debtBalance && debtBalance.amountPaise > 0 ? (
+        <Banner
+          title="Calls paused: chargeback debt"
+          message={`${formatAccountingRupees(debtBalance.amountPaise)} remains to be repaid. Cash recharges repay this debt first; only the remainder becomes available cash. Promotional credit cannot repay debt.`}
+          tone="warning"
+        />
+      ) : null}
+      {!wallet.isError &&
+      pendingCashRestoration &&
+      pendingCashRestoration.amountPaise > 0 ? (
+        <Banner
+          title="Pending cash restoration"
+          message={`${formatAccountingRupees(pendingCashRestoration.amountPaise)} is owed to your wallet and will become available as cash capacity opens. It is separate from your available balance.`}
+          tone="info"
+        />
+      ) : null}
+
+      <CallerPaymentRecoveryRows intents />
+      <View style={styles.headerCopy}>
+        <Text style={styles.heading}>Add money</Text>
+        <Text style={styles.body}>
+          Choose an amount from ₹20 to ₹10,000. Captured payments are credited
+          after server verification. If the cash wallet limit prevents credit,
+          the full payment is refunded.
+        </Text>
+      </View>
+
+      <TextField
+        errorText={
+          amountValidation.kind === 'invalid'
+            ? amountValidation.message
+            : undefined
+        }
+        helperText="Whole rupees only"
+        inputMode="numeric"
+        keyboardType="number-pad"
+        label="Amount in rupees"
+        onChangeText={setAmountText}
+        testID="recharge-amount"
+        value={amountText}
+      />
+
+      <View style={styles.quickGrid}>
+        {quickAmountRupees.map((amount) => (
+          <Button
+            compact
+            key={amount}
+            onPress={() => {
+              setAmountText(String(amount));
+            }}
+            testID={`quick-amount-${String(amount)}`}
+            title={formatRupees(createInrMoney(amount * 100))}
+            variant={amountText === String(amount) ? 'primary' : 'secondary'}
+          />
+        ))}
+      </View>
+
+      <Card style={styles.securityCard}>
+        <ShieldCheck color={ui.color.status.success} size={26} />
+        <View style={styles.securityCopy}>
+          <Text style={styles.cardTitle}>Secure Razorpay Checkout</Text>
+          <Text style={styles.body}>
+            UPI, cards, net banking, and supported wallets are shown by the
+            payment provider. Connecto credits only captured, signed payments.
+          </Text>
+        </View>
+      </Card>
+
+      <View style={styles.sectionHeader}>
+        <Text style={styles.cardTitle}>Recent transactions</Text>
+        <Button
+          compact
+          onPress={() => {
+            setShowTransactions(true);
           }}
-          onMethodChange={setMethod}
-          onOpenCoupons={() => {
-            setCouponVisible(true);
-          }}
-          payableBeforeDiscountPaise={payableBeforeDiscountPaise}
-          payablePaise={payablePaise}
-          selectedCouponId={selectedCouponId}
+          title="View all"
+          variant="ghost"
+        />
+      </View>
+      {transactions.isPending ? (
+        <Card>
+          <Skeleton lines={3} />
+        </Card>
+      ) : transactions.isError ? (
+        <Banner
+          message={normalizeApiError(transactions.error).message}
+          title="Transactions unavailable"
+          tone="warning"
+        />
+      ) : transactions.data.length === 0 ? (
+        <EmptyState
+          message="Your first verified recharge will appear here."
+          title="No transactions yet"
         />
       ) : (
-        <>
-          <WalletRechargeHeader
-            action="transactions"
-            onAction={() => {
-              setScreen('transactions');
-            }}
-            onBack={() => {
-              router.replace(params.returnTo ?? appRoutes.customerHome.path);
-            }}
-            title="Wallet"
-          />
-          <WalletBalanceStrip
-            loading={wallet.isPending}
-            {...(wallet.data?.balance === undefined
-              ? {}
-              : { balance: wallet.data.balance })}
-          />
-          {wallet.isError ? (
-            <Banner
-              message={normalizeApiError(wallet.error).message}
-              title="Balance unavailable"
-              tone="warning"
-            />
-          ) : null}
-          {params.origin === 'call' && callGraceRemainingMs !== null ? (
-            <Banner
-              message={
-                callGraceRemainingMs > 0
-                  ? `This call can stay active for another ${formatCallSafetyDuration(
-                      callGraceRemainingMs,
-                    )} while payment verification continues.`
-                  : 'The grace window has elapsed. Payment can still continue, but the active call may already have ended.'
-              }
-              title="Call top-up"
-              tone={callGraceRemainingMs > 0 ? 'warning' : 'info'}
-            />
-          ) : null}
-          <Text style={styles.addBalanceTitle}>Add Balance to Wallet</Text>
-          <View style={styles.rechargeGrid}>
-            {rechargePacks.map((pack) => (
-              <AmountQuickButton
-                amount={pack.amount}
-                {...(pack.badge === undefined ? {} : { badge: pack.badge })}
-                {...(pack.extraPercent === 0
-                  ? {}
-                  : { bonusLabel: `+${String(pack.extraPercent)}% Extra` })}
-                key={pack.amount}
-                onSelect={setSelectedAmount}
-                selected={selectedAmount === pack.amount}
-              />
-            ))}
-          </View>
-          <TrustStrip />
-          <View style={styles.walletTransactionsPreview}>
-            <View style={styles.previewHeaderRow}>
-              <Text style={styles.previewTitle}>Recent transactions</Text>
-              <Pressable
-                accessibilityLabel="View all transactions"
-                accessibilityRole="button"
-                onPress={() => {
-                  setScreen('transactions');
-                }}
-                style={({ pressed }) => [
-                  styles.previewLink,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                <Text style={styles.previewLinkText}>View all</Text>
-              </Pressable>
-            </View>
-            {transactions.isPending ? (
-              <Skeleton lines={4} />
-            ) : transactions.isError ? (
-              <Banner
-                message={normalizeApiError(transactions.error).message}
-                title="Transactions unavailable"
-                tone="warning"
-              />
-            ) : (
-              <View style={styles.walletTransactionStack}>
-                {transactions.data.slice(0, 4).map((transaction) => (
-                  <WalletTransactionCard
-                    key={transaction.id}
-                    transaction={transaction}
-                  />
-                ))}
-              </View>
-            )}
-          </View>
-        </>
+        <View style={styles.stack}>
+          {transactions.data.slice(0, 4).map((transaction) => (
+            <Card key={transaction.id} style={styles.transactionCard}>
+              <TransactionCard transaction={transaction} />
+            </Card>
+          ))}
+        </View>
       )}
-      {createOrder.isError ? (
+
+      {(createOrder.isError &&
+        !isProfileMutationCancelled(createOrder.error)) ||
+      intentError ? (
         <Banner
-          message={normalizeApiError(createOrder.error).message}
+          message={intentError ?? normalizeApiError(createOrder.error).message}
           title="Could not start payment"
           tone="error"
         />
       ) : null}
-      <CashbackModal
-        cashbackPaise={Math.max(0, cashbackPaise - selectedAmount * 100)}
-        onDismiss={() => {
-          setCashbackVisible(false);
-        }}
-        visible={cashbackVisible}
-      />
-      <CouponModal
-        onApply={(couponId) => {
-          setSelectedCouponId(couponId);
-          setCouponVisible(false);
-        }}
-        onDismiss={() => {
-          setCouponVisible(false);
-        }}
-        payableBeforeDiscountPaise={payableBeforeDiscountPaise}
-        selectedCouponId={selectedCouponId}
-        visible={couponVisible}
-      />
     </KeyboardScreen>
   );
 }
@@ -1422,48 +564,38 @@ export function AddMoneyScreen() {
 type PaymentPhase =
   | { kind: 'processing' }
   | { kind: 'verification-pending' }
-  | { kind: PaymentTerminalKind; payment?: Payment };
+  | { kind: PaymentTerminalKind; payment?: Payment; message?: string };
 
 const resultCopy = {
+  'refund-pending': {
+    title: 'Refund pending',
+    body: 'This payment could not fit within the wallet limit. A full refund is pending; no wallet credit was added.',
+  },
+  refunded: {
+    title: 'Refund processed',
+    body: 'The payment provider processed the full refund. Bank posting times may vary. No wallet credit was added.',
+  },
   cancelled: {
-    body: 'No money was moved. You can retry with the same amount or return to the previous context.',
+    body: 'Checkout was closed. If you authorized a payment, check this order before making another payment.',
     title: 'Payment cancelled',
   },
   failure: {
-    body: 'The mock verification result failed. The wallet balance was not changed.',
-    title: 'Payment failed',
+    body: 'Payment confirmation is unavailable. Check this order before making another payment.',
+    title: 'Payment not confirmed',
   },
   pending: {
-    body: 'Verification is still pending. The wallet will update only after a verified success.',
+    body: 'Confirmation is still pending. The wallet updates only after a captured payment is verified.',
     title: 'Verification pending',
   },
   success: {
-    body: 'The verified mock result was consumed and the wallet ledger was refreshed.',
+    body: 'Payment verified. Your wallet balance and transaction history have been refreshed.',
     title: 'Payment successful',
   },
   timeout: {
-    body: 'Checkout timed out before verification. No wallet credit was applied.',
+    body: 'Checkout did not finish in time. A wallet credit is applied only after server verification.',
     title: 'Payment timed out',
   },
-} as const satisfies Record<
-  PaymentTerminalKind,
-  { body: string; title: string }
->;
-
-function PaymentMethodIcon({ method }: { method: PaymentMethod }) {
-  const Icon =
-    isUpiMethod(method) || method === 'qr'
-      ? Smartphone
-      : method === 'card'
-        ? CreditCard
-        : method === 'wallet'
-          ? Wallet
-          : method === 'pay-later'
-            ? IndianRupee
-            : Landmark;
-
-  return <Icon color={ui.color.brand.primary} size={22} />;
-}
+} as const;
 
 export function PaymentProcessingScreen() {
   const params = useLocalSearchParams<{
@@ -1477,14 +609,53 @@ export function PaymentProcessingScreen() {
     method?: string;
     origin?: string;
     paymentId?: string;
+    providerOrderId?: string;
+    razorpayKeyId?: string;
     returnTo?: string;
+    resume?: string;
   }>();
+  const owner = useAuthStore((state) => state.sessionId);
+  const sessionVersion = getSamvadSessionVersion();
+  return (
+    <PaymentProcessingFlow
+      key={`${owner ?? 'signed-out'}:${String(sessionVersion)}:${params.providerOrderId ?? ''}`}
+      params={params}
+    />
+  );
+}
+
+function PaymentProcessingFlow({
+  params,
+}: {
+  params: Record<string, string | undefined>;
+}) {
   const parsedParams = useMemo(() => parsePaymentRouteParams(params), [params]);
   const queryClient = useQueryClient();
   const router = useRouter();
   const haptics = useHaptics();
-  const [phase, setPhase] = useState<PaymentPhase>({ kind: 'processing' });
-  const handledCallbacks = useRef<Set<string>>(new Set<string>());
+  const phoneNumber = useAuthStore((state) => state.phoneNumber);
+  const accountId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  const sessionVersion = getSamvadSessionVersion();
+  const hasValidCheckoutInput =
+    /^order_[A-Za-z0-9_-]{1,94}$/.test(parsedParams.providerOrderId) &&
+    role === 'customer' &&
+    accountId !== null;
+  const checkoutRun = useRef<{
+    key: string;
+    controller: AbortController;
+    observers: number;
+    promise: Promise<PaymentPhase>;
+  } | null>(null);
+  const checking = useRef<AbortController | null>(null);
+  const [retryAt, setRetryAt] = useState<string | null>(null);
+  const [recordedAmount, setRecordedAmount] = useState<
+    Payment['amount'] | null
+  >(null);
+  const [phase, setPhase] = useState<PaymentPhase>(
+    hasValidCheckoutInput ? { kind: 'processing' } : { kind: 'failure' },
+  );
+
   const returnToOrigin = () => {
     if (parsedParams.returnTo === appRoutes.callOutgoing.path) {
       router.replace({
@@ -1507,93 +678,179 @@ export function PaymentProcessingScreen() {
   };
 
   useEffect(() => {
-    let cancelled = false;
-
-    const run = async () => {
-      await Promise.resolve();
-
-      if (parsedParams.paymentId.length === 0) {
-        setPhase({ kind: 'failure' });
-        return;
-      }
-
-      try {
-        const checkout = await financePaymentAdapter.openCheckout({
-          amount: createInrMoney(parsedParams.amountPaise),
-          method: parsedParams.method,
-          paymentId: parsedParams.paymentId,
-          providerOrderId: parsedParams.paymentId,
+    if (!hasValidCheckoutInput) return;
+    let active = true;
+    const key = `${accountId ?? ''}:${String(sessionVersion)}:${parsedParams.providerOrderId}`;
+    if (checkoutRun.current?.key !== key) {
+      checkoutRun.current?.controller.abort();
+      const controller = new AbortController();
+      const context = { signal: controller.signal, sessionVersion };
+      const assertCurrent = () => {
+        assertSamvadSessionVersion(sessionVersion);
+        assertOtpRequestActive(controller.signal);
+      };
+      const promise = (async (): Promise<PaymentPhase> => {
+        const recorded = await financePaymentAdapter.getOrder({
+          orderId: parsedParams.providerOrderId,
+          ...context,
         });
-
-        if (cancelled) {
-          return;
+        assertCurrent();
+        if (recorded.customerId !== accountId)
+          throw new Error('The order belongs to another account.');
+        setRecordedAmount(recorded.amount);
+        if (recorded.status === 'success') {
+          await invalidateDomainQueries(queryClient, 'payment');
+          assertCurrent();
+          return { kind: 'success', payment: recorded };
         }
-
-        if (checkout.kind === 'cancelled') {
-          haptics.paymentResult('failure');
-          setPhase({ kind: 'cancelled' });
-          return;
+        if (
+          recorded.status === 'refund-pending' ||
+          recorded.status === 'refunded'
+        )
+          return { kind: recorded.status, payment: recorded };
+        if (parsedParams.resume === 'check')
+          return { kind: 'pending', payment: recorded };
+        if (recorded.status !== 'pending' || !recorded.checkoutKeyId)
+          return { kind: 'pending' };
+        if (
+          recorded.nextCheckAtIso !== null &&
+          Date.parse(recorded.nextCheckAtIso) > Date.now()
+        ) {
+          setRetryAt(recorded.nextCheckAtIso);
+          return { kind: 'pending', payment: recorded };
         }
-
-        if (checkout.kind === 'timeout') {
-          haptics.paymentResult('pending');
-          setPhase({ kind: 'timeout' });
-          return;
-        }
-
-        setPhase({ kind: 'verification-pending' });
-
-        for (const callback of checkout.callbacks) {
-          if (handledCallbacks.current.has(callback.callbackId)) {
-            continue;
-          }
-
-          handledCallbacks.current.add(callback.callbackId);
-          await handleCheckoutCallback({
-            callback,
-            cancelled: () => cancelled,
-            haptics,
-            queryClient,
-            setPhase,
-          });
-        }
-      } catch {
-        if (!cancelled) {
-          haptics.paymentResult('failure');
-          setPhase({
-            kind: 'failure',
-            payment: {
-              amount: createInrMoney(parsedParams.amountPaise),
-              customerId: mobileDataIds.customerId,
-              id: parsedParams.paymentId || 'payment_unknown',
-              providerOrderId: parsedParams.paymentId || 'order_unknown',
-              status: 'failure',
-            },
-          });
-        }
-      }
-    };
-
-    void run();
-
+        const checkout = await financePaymentAdapter.openCheckout({
+          amount: recorded.amount,
+          checkoutKeyId: recorded.checkoutKeyId,
+          ...(phoneNumber === null ? {} : { customerPhoneNumber: phoneNumber }),
+          method: parsedParams.method,
+          providerOrderId: recorded.providerOrderId,
+        });
+        assertCurrent();
+        if (checkout.kind === 'cancelled') return { kind: 'cancelled' };
+        if (checkout.kind === 'timeout') return { kind: 'timeout' };
+        if (checkoutRun.current?.controller === controller)
+          setPhase({ kind: 'verification-pending' });
+        const payment = await financePaymentAdapter.verifyPayment(
+          checkout.callback,
+          context,
+        );
+        assertCurrent();
+        if (
+          payment.customerId !== accountId ||
+          payment.amount.amountPaise !== recorded.amount.amountPaise
+        )
+          throw new Error(
+            'The payment response did not match this account and order.',
+          );
+        await invalidateDomainQueries(queryClient, 'payment');
+        assertCurrent();
+        return { kind: terminalKindForPayment(payment), payment };
+      })().catch((cause: unknown): PaymentPhase => ({
+        kind: 'pending',
+        message: normalizeApiError(cause).message,
+      }));
+      checkoutRun.current = { key, controller, promise, observers: 0 };
+    }
+    const run = checkoutRun.current;
+    run.observers += 1;
+    void run.promise.then((result) => {
+      if (
+        !active ||
+        run.controller.signal.aborted ||
+        getSamvadSessionVersion() !== sessionVersion
+      )
+        return;
+      haptics.paymentResult(
+        result.kind === 'success'
+          ? 'success'
+          : result.kind === 'cancelled'
+            ? 'failure'
+            : 'pending',
+      );
+      setPhase(result);
+    });
     return () => {
-      cancelled = true;
+      active = false;
+      run.observers -= 1;
+      queueMicrotask(() => {
+        if (run.observers === 0) run.controller.abort();
+      });
+      checking.current?.abort();
     };
-  }, [haptics, parsedParams, queryClient]);
+  }, [
+    accountId,
+    role,
+    sessionVersion,
+    haptics,
+    hasValidCheckoutInput,
+    parsedParams,
+    phoneNumber,
+    queryClient,
+  ]);
 
-  const amount = createInrMoney(parsedParams.amountPaise);
+  useEffect(() => {
+    if (retryAt === null) return;
+    const timer = setTimeout(
+      () => {
+        setRetryAt(null);
+      },
+      Math.min(60_000, Math.max(0, Date.parse(retryAt) - Date.now())),
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [retryAt]);
+
+  const checkOriginalOrder = async () => {
+    if (!hasValidCheckoutInput || checking.current || retryAt !== null) return;
+    const controller = new AbortController();
+    checking.current = controller;
+    setPhase({ kind: 'verification-pending' });
+    try {
+      const payment = await financePaymentAdapter.checkOrder({
+        orderId: parsedParams.providerOrderId,
+        signal: controller.signal,
+        sessionVersion,
+      });
+      assertSamvadSessionVersion(sessionVersion);
+      assertOtpRequestActive(controller.signal);
+      if (payment.customerId !== accountId)
+        throw new Error('The order belongs to another account.');
+      setRecordedAmount(payment.amount);
+      if (payment.status === 'success') {
+        await invalidateDomainQueries(queryClient, 'payment');
+        assertSamvadSessionVersion(sessionVersion);
+        assertOtpRequestActive(controller.signal);
+        haptics.paymentResult('success');
+        setPhase({ kind: 'success', payment });
+      } else {
+        setRetryAt(payment.nextCheckAtIso);
+        setPhase({ kind: terminalKindForPayment(payment), payment });
+        haptics.paymentResult('pending');
+      }
+    } catch (cause) {
+      if (
+        !controller.signal.aborted &&
+        getSamvadSessionVersion() === sessionVersion
+      )
+        setPhase({
+          kind: 'pending',
+          message: normalizeApiError(cause).message,
+        });
+    } finally {
+      if (checking.current === controller) checking.current = null;
+    }
+  };
+
+  const amount = recordedAmount;
 
   if (phase.kind === 'processing' || phase.kind === 'verification-pending') {
     return (
       <ScrollScreen testID="payment-processing-screen">
-        <BackHeader
-          onPress={() => {
-            returnToOrigin();
-          }}
-          title="Payment"
-        />
+        <BackHeader onPress={returnToOrigin} title="Payment" />
         <Card style={styles.processingCard}>
-          <View style={styles.processingIconWrap}>
+          <View style={styles.processingIcon}>
             {phase.kind === 'processing' ? (
               <TimerReset color={ui.color.brand.primary} size={34} />
             ) : (
@@ -1602,38 +859,47 @@ export function PaymentProcessingScreen() {
           </View>
           <Text accessibilityRole="header" style={styles.resultTitle}>
             {phase.kind === 'processing'
-              ? 'Opening secure checkout'
+              ? amount === null
+                ? 'Checking your payment order'
+                : 'Opening secure checkout'
               : 'Verifying payment'}
           </Text>
           <Text style={styles.body}>
             {phase.kind === 'processing'
-              ? 'The mock adapter is handing off to the selected payment method. You can leave this route; stale callbacks are ignored.'
-              : 'Checkout returned. Wallet credit waits for the mocked verified result.'}
+              ? 'Complete the payment in Razorpay Checkout. You can safely cancel before confirming.'
+              : 'Connecto is checking the original order. Your wallet updates after a captured payment is confirmed.'}
           </Text>
-          <View style={styles.methodPill}>
-            <PaymentMethodIcon method={parsedParams.method} />
-            <Text style={styles.methodPillText}>
-              {formatRupees(amount)} via{' '}
-              {paymentMethodLabels[parsedParams.method]}
-            </Text>
-          </View>
+          <StatusBadge
+            label={amount === null ? 'Checking order' : formatRupees(amount)}
+            tone="info"
+          />
         </Card>
       </ScrollScreen>
     );
   }
 
   const copy = resultCopy[phase.kind];
-  const success = phase.kind === 'success';
-  const pending = phase.kind === 'pending' || phase.kind === 'timeout';
+  const refundBody =
+    phase.payment?.refundReason === 'CUSTOMER_REQUEST'
+      ? phase.kind === 'refund-pending'
+        ? 'Your full recharge refund was approved. The cash was removed from your wallet and the refund is pending.'
+        : phase.kind === 'refunded'
+          ? 'The payment provider processed your full recharge refund. The cash was removed from your wallet. Bank posting times may vary.'
+          : null
+      : null;
+  const debtBody =
+    phase.kind === 'success' && (phase.payment?.debtRepaidPaise ?? 0) > 0
+      ? `${formatAccountingRupees(phase.payment?.debtRepaidPaise ?? 0)} repaid chargeback debt. ${formatAccountingRupees(phase.payment?.walletCreditedPaise ?? 0)} was added to wallet cash. Promotional credit was not used for repayment.`
+      : null;
+  const success = phase.kind === 'success' || phase.kind === 'refunded';
+  const pending =
+    phase.kind === 'pending' ||
+    phase.kind === 'timeout' ||
+    phase.kind === 'refund-pending';
 
   return (
     <ScrollScreen testID={`payment-${phase.kind}-screen`}>
-      <BackHeader
-        onPress={() => {
-          returnToOrigin();
-        }}
-        title="Payment result"
-      />
+      <BackHeader onPress={returnToOrigin} title="Payment result" />
       <Card style={styles.resultCard}>
         <LottieIllustration
           assetId="connectoPulse"
@@ -1649,63 +915,49 @@ export function PaymentProcessingScreen() {
           fallbackLabel={copy.title}
           loop={pending}
           playing
-          style={styles.resultLottie}
+          style={styles.resultIllustration}
         />
         <Text accessibilityRole="header" style={styles.resultTitle}>
           {copy.title}
         </Text>
-        <Text style={styles.body}>{copy.body}</Text>
-        <Text style={[styles.resultAmount, ...moneyTextStyle()]}>
-          {formatRupees(phase.payment?.amount ?? amount)}
+        <Text style={styles.body}>
+          {phase.message ?? refundBody ?? debtBody ?? copy.body}
+        </Text>
+        <Text style={styles.resultAmount}>
+          {phase.payment
+            ? formatRupees(phase.payment.amount)
+            : amount === null
+              ? 'Amount not confirmed'
+              : formatRupees(amount)}
         </Text>
         <StatusBadge label={phase.kind} tone={statusTone(phase.kind)} />
       </Card>
-
-      <View style={styles.actionRow}>
-        {phase.kind === 'success' ? (
-          <Button
-            icon={Wallet}
-            onPress={() => {
-              if (parsedParams.origin === 'call') {
-                returnToOrigin();
-                return;
-              }
-
-              router.replace(appRoutes.customerAddMoney.path);
-            }}
-            testID="payment-result-primary-action"
-            title={
-              parsedParams.origin === 'call' ? 'Return to Call' : 'Add Money'
+      <View style={styles.actionStack}>
+        <Button
+          icon={success ? Wallet : RefreshCw}
+          disabled={!success && (!hasValidCheckoutInput || retryAt !== null)}
+          onPress={() => {
+            if (success) {
+              returnToOrigin();
+              return;
             }
-          />
-        ) : (
-          <Button
-            icon={RefreshCw}
-            onPress={() => {
-              router.replace({
-                params: {
-                  ...pickPaymentCallReturnParams(parsedParams),
-                  origin: parsedParams.origin,
-                  returnTo: parsedParams.returnTo,
-                },
-                pathname: appRoutes.customerAddMoney.path,
-              });
-            }}
-            testID="payment-result-primary-action"
-            title="Try Again"
-          />
-        )}
+
+            void checkOriginalOrder();
+          }}
+          testID="payment-result-primary-action"
+          title={
+            success
+              ? 'Done'
+              : retryAt === null
+                ? 'Check status'
+                : 'Check again shortly'
+          }
+        />
         <Button
           icon={ArrowLeft}
-          onPress={() => {
-            returnToOrigin();
-          }}
+          onPress={returnToOrigin}
           testID="payment-result-secondary-action"
-          title={
-            parsedParams.origin === 'call'
-              ? 'Return to Call'
-              : 'Return to Add Money'
-          }
+          title="Go back"
           variant="secondary"
         />
       </View>
@@ -1713,141 +965,179 @@ export function PaymentProcessingScreen() {
   );
 }
 
-async function handleCheckoutCallback(input: {
-  callback: CheckoutCallback;
-  cancelled: () => boolean;
-  haptics: ReturnType<typeof useHaptics>;
-  queryClient: ReturnType<typeof useQueryClient>;
-  setPhase: (phase: PaymentPhase) => void;
-}) {
-  const result = await pollVerifiedPayment({
-    adapter: financePaymentAdapter,
-    delayMs: 650,
-    isCancelled: input.cancelled,
-    maxAttempts: 4,
-    paymentId: input.callback.paymentId,
-  });
-
-  if (input.cancelled() || result.kind === 'cancelled') {
-    return;
-  }
-
-  await invalidateDomainQueries(input.queryClient, 'payment');
-  const terminalKind = terminalKindForPayment(result.payment);
-
-  if (terminalKind === 'success') {
-    input.haptics.paymentResult('success');
-  } else if (terminalKind === 'pending') {
-    input.haptics.paymentResult('pending');
-  } else {
-    input.haptics.paymentResult('failure');
-  }
-
-  input.setPhase({
-    kind: terminalKind,
-    payment: result.payment,
-  });
-}
-
 export function TransactionDetailScreen() {
   const params = useLocalSearchParams<{
     returnTo?: string | string[];
     transactionId?: string | string[];
   }>();
-  const transactionId = detailIdFromParams(params, 'transactionId');
-  const returnTo = Array.isArray(params.returnTo)
-    ? params.returnTo[0]
-    : params.returnTo;
   const router = useRouter();
-  const transactions = useTransactionsQuery();
-  const calls = useCustomerCallsQuery();
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  const transactionId = detailIdFromParams(params, 'transactionId');
+  const mockMode = mobileRuntimeConfig.providerMode === 'mock';
+  const transactions = useTransactionsQuery(mockMode);
+  const detail = useWalletTransactionDetailQuery(transactionId);
+  const transaction = mockMode
+    ? transactions.data?.find((item) => item.id === transactionId)
+    : detail.data;
+  const isPending = mockMode ? transactions.isPending : detail.isPending;
+  const isError = mockMode ? transactions.isError : detail.isError;
+  const error = mockMode ? transactions.error : detail.error;
 
   return (
     <ScrollScreen testID="transaction-detail-screen">
       <BackHeader
         onPress={() => {
-          router.replace(returnTo ?? customerAddMoneyTransactionsPath);
+          router.replace(
+            (detailIdFromParams(params, 'returnTo') ||
+              `${appRoutes.customerAddMoney.path}?initialScreen=transactions`) as never,
+          );
         }}
         title="Transaction"
       />
-      <QueryState
-        emptyMessage="The selected ledger row is no longer available."
-        emptyTitle="Transaction not found"
-        query={transactions}
-      >
-        {(items) => {
-          const transaction = items.find((item) => item.id === transactionId);
-
-          if (transaction === undefined) {
-            return (
-              <EmptyState
-                message="The selected ledger row is no longer available."
-                title="Transaction not found"
-              />
-            );
-          }
-
-          const linkedCall = calls.data?.find(
-            (call) => call.id === transaction.linkedCallId,
-          );
-
-          return (
-            <View style={styles.stack}>
-              <Card style={styles.stack}>
-                <View style={styles.detailHeaderRow}>
-                  <Text style={styles.resultTitle}>
-                    {transactionTitle(transaction)}
-                  </Text>
-                  <StatusBadge
-                    label={transaction.status}
-                    tone={statusTone(transaction.status)}
-                  />
-                </View>
-                <Text style={[styles.detailAmount, ...moneyTextStyle()]}>
-                  {formatSignedTransactionAmount(transaction)}
-                </Text>
-                <DetailLine label="Reference" value={transaction.referenceId} />
-                <DetailLine
-                  label="Timestamp"
-                  value={transaction.occurredAtIso}
-                />
-                <DetailLine label="Type" value={transaction.type} />
-                <DetailLine
-                  label="Linked call"
-                  value={transaction.linkedCallId ?? 'Not linked'}
-                />
-              </Card>
-              {linkedCall === undefined ? null : (
-                <Card style={styles.stack}>
-                  <Text style={styles.cardTitle}>Linked call</Text>
-                  <DetailLine
-                    label="Host"
-                    value={linkedCall.host.displayName}
-                  />
-                  <DetailLine
-                    label="Duration"
-                    value={`${String(linkedCall.timerSnapshot.billableSeconds)} seconds`}
-                  />
-                  <DetailLine label="End reason" value={linkedCall.endReason} />
-                </Card>
+      {!mockMode && (sessionId === null || role !== 'customer') ? (
+        <ErrorState
+          title="Caller sign-in required"
+          message="Sign in as a Caller to view this transaction."
+        />
+      ) : !transactionId ? (
+        <EmptyState
+          message="This transaction is unavailable or no longer belongs to this wallet."
+          title="Transaction not found"
+        />
+      ) : isPending ? (
+        <Card>
+          <Skeleton lines={5} />
+        </Card>
+      ) : isError ? (
+        <ErrorState
+          message={normalizeApiError(error).message}
+          onRetry={() => {
+            if (mockMode) void transactions.refetch();
+            else void detail.refetch();
+          }}
+          title="Could not load transaction"
+        />
+      ) : transaction === undefined ? (
+        <EmptyState
+          message="This transaction is unavailable or no longer belongs to this wallet."
+          title="Transaction not found"
+        />
+      ) : (
+        <>
+          <Card style={styles.detailCard}>
+            <View style={styles.detailIcon}>
+              {transaction.type === 'promotional-credit' ? (
+                <Gift color={ui.color.status.success} size={30} />
+              ) : (
+                <Wallet color={ui.color.brand.primary} size={30} />
               )}
-              <Button
-                icon={Headset}
-                onPress={() => {
-                  router.push(
-                    routeWithReturnTo(
-                      appRoutes.customerSupport.path,
-                      transactionDetailReturnPath(transaction.id),
-                    ),
-                  );
-                }}
-                title="Contact Support"
-                variant="secondary"
+            </View>
+            <Text style={styles.resultTitle}>
+              {transactionTitle(transaction)}
+            </Text>
+            <Text
+              style={[
+                styles.resultAmount,
+                isDebit(transaction) ? styles.debit : styles.credit,
+              ]}
+            >
+              {formatSignedTransactionAmount(transaction)}
+            </Text>
+            <StatusBadge
+              label={transaction.status}
+              tone={statusTone(transaction.status)}
+            />
+            <View style={styles.detailRows}>
+              <DetailLine label="Transaction ID" value={transaction.id} />
+              <DetailLine label="Reference" value={transaction.referenceId} />
+              {transaction.type === 'promotional-recovery' ? (
+                <>
+                  <DetailLine
+                    label="Promotional credit recovered"
+                    value={formatAccountingRupees(
+                      transaction.amount.amountPaise,
+                    )}
+                  />
+                  <DetailLine
+                    label="Remaining for review"
+                    value={
+                      transaction.accounting?.reviewPaise === undefined
+                        ? 'Unavailable'
+                        : formatAccountingRupees(
+                            transaction.accounting.reviewPaise,
+                          )
+                    }
+                  />
+                </>
+              ) : null}
+              {transaction.accounting?.adjustmentAmountPaise !== undefined ? (
+                <DetailLine
+                  label="Financial adjustment"
+                  value={formatAccountingRupees(
+                    transaction.accounting.adjustmentAmountPaise,
+                  )}
+                />
+              ) : null}
+              {transaction.accounting?.debtBalanceAfterPaise !== undefined ? (
+                <DetailLine
+                  label="Debt after this transaction"
+                  value={formatAccountingRupees(
+                    transaction.accounting.debtBalanceAfterPaise,
+                  )}
+                />
+              ) : null}
+              {transaction.accounting?.pendingCashRestorationAfterPaise !==
+              undefined ? (
+                <DetailLine
+                  label="Pending cash after this transaction"
+                  value={formatAccountingRupees(
+                    transaction.accounting.pendingCashRestorationAfterPaise,
+                  )}
+                />
+              ) : null}
+              {(transaction.accounting?.debtRepaidPaise ?? 0) > 0 ? (
+                <DetailLine
+                  label="Debt repaid"
+                  value={formatAccountingRupees(
+                    transaction.accounting?.debtRepaidPaise ?? 0,
+                  )}
+                />
+              ) : null}
+              {(transaction.accounting?.cashRestorationForfeitedPaise ?? 0) >
+              0 ? (
+                <DetailLine
+                  label="Restoration forfeited after account closure"
+                  value={formatAccountingRupees(
+                    transaction.accounting?.cashRestorationForfeitedPaise ?? 0,
+                  )}
+                />
+              ) : null}
+              {(transaction.accounting?.forfeitedRestorationConsumedPaise ??
+                0) > 0 ? (
+                <DetailLine
+                  label="Covered by previously forfeited restoration"
+                  value={formatAccountingRupees(
+                    transaction.accounting?.forfeitedRestorationConsumedPaise ??
+                      0,
+                  )}
+                />
+              ) : null}
+              <DetailLine
+                label="Date"
+                value={transactionTimestamp(transaction.occurredAtIso)}
               />
             </View>
-          );
-        }}
-      </QueryState>
+          </Card>
+          {!mockMode &&
+          role === 'customer' &&
+          transaction.status === 'posted' &&
+          ['wallet-credit', 'recharge-refund'].includes(transaction.type) &&
+          /^order_[A-Za-z0-9_-]{1,94}$/.test(transaction.referenceId) ? (
+            <RechargeRefundRequestCard orderId={transaction.referenceId} />
+          ) : null}
+        </>
+      )}
     </ScrollScreen>
   );
 }
@@ -1855,23 +1145,46 @@ export function TransactionDetailScreen() {
 function DetailLine({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.detailLine}>
-      <Text style={styles.detailLabel}>{label}</Text>
-      <Text style={styles.detailValue}>{value}</Text>
+      <Text style={styles.meta}>{label}</Text>
+      <Text selectable style={styles.detailValue}>
+        {value}
+      </Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  actionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  actionStack: {
     gap: ui.spacing[3],
   },
-  addBalanceTitle: {
+  balanceCard: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: ui.spacing[4],
+  },
+  balanceCopy: {
+    flex: 1,
+    gap: ui.spacing[1],
+  },
+  balanceError: {
+    color: ui.color.status.error,
+    fontFamily: ui.font.semibold,
+    fontSize: 18,
+  },
+  balanceIcon: {
+    alignItems: 'center',
+    backgroundColor: ui.color.brand.primarySoft,
+    borderRadius: ui.radii.full,
+    height: 52,
+    justifyContent: 'center',
+    width: 52,
+  },
+  balanceValue: {
     color: ui.color.text.primary,
     fontFamily: ui.font.bold,
-    fontSize: 23,
-    lineHeight: 29,
+    fontSize: 26,
+    fontVariant: ['tabular-nums'],
+    lineHeight: 32,
   },
   body: {
     color: ui.color.text.secondary,
@@ -1885,221 +1198,33 @@ const styles = StyleSheet.create({
     fontSize: ui.type.title.fontSize,
     lineHeight: ui.type.title.lineHeight,
   },
-  breakdownDivider: {
-    backgroundColor: ui.glass.border,
-    height: 1,
-    marginVertical: ui.spacing[3],
-  },
-  breakdownLine: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[4],
-    justifyContent: 'space-between',
-  },
-  breakdownText: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.regular,
-    fontSize: 16,
-    lineHeight: 22,
-  },
-  cashbackModalAmount: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: 34,
-    lineHeight: 40,
-  },
-  cashbackModalBody: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.regular,
-    fontSize: 17,
-    lineHeight: 23,
-  },
-  cashbackModalButton: {
-    alignSelf: 'stretch',
-  },
-  cashbackModalCard: {
-    alignItems: 'center',
-    ...ui.shadow.floating,
-    borderRadius: ui.radii.xxl,
-    gap: ui.spacing[3],
-    marginHorizontal: 0,
-    maxWidth: 420,
-    paddingHorizontal: ui.spacing[6],
-    paddingVertical: ui.spacing[6],
-    width: '86%',
-  },
-  cashbackAnimationArea: {
-    alignItems: 'center',
-    height: 204,
-    justifyContent: 'center',
-    overflow: 'hidden',
-    width: '100%',
-  },
-  cashbackModalExtra: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: 17,
-    lineHeight: 23,
-  },
-  cashbackModalMotion: {
-    alignItems: 'center',
-    width: '100%',
-  },
-  cashbackMedal: {
-    alignItems: 'center',
-    backgroundColor: ui.color.status.success,
-    borderRadius: ui.radii.full,
-    gap: ui.spacing[1],
-    minHeight: 124,
-    justifyContent: 'center',
-    minWidth: 124,
-    padding: ui.spacing[4],
-  },
-  cashbackModalSubcopy: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-    textAlign: 'center',
-  },
-  cashbackNotice: {
-    alignItems: 'center',
-    ...ui.shadow.soft,
-    backgroundColor: ui.glass.surface,
-    borderColor: ui.color.status.success,
-    borderRadius: ui.radii.xl,
-    borderWidth: 1.5,
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-    minHeight: 84,
-    paddingHorizontal: ui.spacing[5],
-  },
-  cashbackNoticeText: {
-    color: ui.color.status.success,
-    flex: 1,
-    fontFamily: ui.font.bold,
-    fontSize: 16,
-    lineHeight: 22,
-  },
-  cashbackOverlay: {
-    alignItems: 'center',
-    backgroundColor: 'rgba(36, 22, 29, 0.42)',
-    flex: 1,
-    justifyContent: 'center',
-  },
-  confettiPiece: {
-    borderRadius: 2,
-    height: 22,
-    position: 'absolute',
-    width: 9,
-  },
-  couponApply: {
-    color: ui.color.brand.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-  },
-  couponCard: {
-    backgroundColor: ui.glass.surface,
-    borderColor: ui.glass.border,
-    borderRadius: ui.radii.xl,
-    borderWidth: 1,
-    gap: ui.spacing[2],
-    padding: ui.spacing[4],
-  },
-  couponCardSelected: {
-    backgroundColor: ui.color.brand.primarySoft,
-    borderColor: ui.color.brand.primary,
-  },
-  couponCode: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-  },
-  couponCodeWrap: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[2],
-  },
-  couponDescription: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.regular,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-  },
-  couponFooter: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  couponHandle: {
-    alignSelf: 'center',
-    backgroundColor: ui.glass.borderStrong,
-    borderRadius: ui.radii.full,
-    height: 5,
-    width: 56,
-  },
-  couponOverlay: {
-    backgroundColor: 'rgba(36, 22, 29, 0.28)',
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  couponSaving: {
-    color: ui.color.status.success,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-  },
-  couponSheet: {
-    borderTopLeftRadius: ui.radii.xxl,
-    borderTopRightRadius: ui.radii.xxl,
-    gap: ui.spacing[4],
-    padding: ui.spacing[5],
-  },
-  couponStack: {
-    gap: ui.spacing[3],
-  },
-  couponTitle: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.title.fontSize,
-    lineHeight: ui.type.title.lineHeight,
-  },
-  creditText: {
+  credit: {
     color: ui.color.status.success,
   },
-  debitText: {
+  debit: {
     color: ui.color.status.error,
   },
-  dottedText: {
-    borderBottomColor: ui.color.text.tertiary,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderStyle: 'dotted',
+  detailCard: {
+    alignItems: 'center',
+    gap: ui.spacing[4],
   },
-  detailAmount: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.headline.fontSize,
-    lineHeight: ui.type.headline.lineHeight,
-  },
-  detailHeaderRow: {
-    alignItems: 'flex-start',
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-    justifyContent: 'space-between',
-  },
-  detailLabel: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
+  detailIcon: {
+    alignItems: 'center',
+    backgroundColor: ui.color.brand.primarySoft,
+    borderRadius: ui.radii.full,
+    height: 72,
+    justifyContent: 'center',
+    width: 72,
   },
   detailLine: {
-    borderColor: ui.glass.border,
+    borderTopColor: ui.glass.border,
     borderTopWidth: 1,
     gap: ui.spacing[1],
     paddingTop: ui.spacing[3],
+  },
+  detailRows: {
+    alignSelf: 'stretch',
+    gap: ui.spacing[3],
   },
   detailValue: {
     color: ui.color.text.primary,
@@ -2107,117 +1232,29 @@ const styles = StyleSheet.create({
     fontSize: ui.type.body.fontSize,
     lineHeight: ui.type.body.lineHeight,
   },
-  header: {
+  headerCopy: {
     gap: ui.spacing[2],
   },
-  headerTitle: {
+  heading: {
     color: ui.color.text.primary,
     fontFamily: ui.font.bold,
     fontSize: ui.type.headline.fontSize,
     lineHeight: ui.type.headline.lineHeight,
   },
-  helper: {
-    color: ui.color.text.secondary,
+  meta: {
+    color: ui.color.text.tertiary,
     fontFamily: ui.font.regular,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-  },
-  methodPill: {
-    alignItems: 'center',
-    alignSelf: 'center',
-    backgroundColor: ui.color.brand.primarySoft,
-    borderRadius: ui.radii.full,
-    flexDirection: 'row',
-    gap: ui.spacing[2],
-    minHeight: ui.minTouch,
-    paddingHorizontal: ui.spacing[4],
-  },
-  methodPillText: {
-    color: ui.color.brand.primaryPressed,
-    fontFamily: ui.font.bold,
     fontSize: ui.type.label.fontSize,
     lineHeight: ui.type.label.lineHeight,
   },
   pressed: {
     opacity: ui.opacity.pressed,
-    transform: [{ scale: 0.99 }],
-  },
-  fastestTag: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[1],
-    marginLeft: 'auto',
-  },
-  fastestText: {
-    color: ui.color.status.info,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-  },
-  helpIconButton: {
-    alignItems: 'center',
-    height: 48,
-    justifyContent: 'center',
-    width: 48,
-  },
-  payableLabel: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: 17,
-    lineHeight: 23,
-  },
-  payableValue: {
-    color: ui.color.status.info,
-    fontFamily: ui.font.bold,
-    fontSize: 18,
-    lineHeight: 24,
-  },
-  paymentBreakdownCard: {
-    borderRadius: ui.radii.xxl,
-    gap: ui.spacing[4],
-    padding: ui.spacing[7],
-  },
-  paymentMethodCopy: {
-    flex: 1,
-    gap: ui.spacing[1],
-  },
-  paymentMethodLabel: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.medium,
-    fontSize: 16,
-    lineHeight: 22,
-  },
-  paymentMethodRow: {
-    borderRadius: ui.radii.xl,
-    minHeight: 86,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  paymentMethodRowContent: {
-    alignItems: 'center',
-    flex: 1,
-    flexDirection: 'row',
-    gap: ui.spacing[4],
-    paddingHorizontal: ui.spacing[5],
-  },
-  paymentMethodRowSelected: {
-    backgroundColor: 'rgba(201,54,116,0.18)',
-    borderColor: ui.color.brand.primary,
-  },
-  paymentMethodPressable: {
-    flex: 1,
-  },
-  paymentMethodSubtitle: {
-    color: ui.color.text.secondary,
-    fontFamily: ui.font.regular,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
   },
   processingCard: {
     alignItems: 'center',
     gap: ui.spacing[4],
   },
-  processingIconWrap: {
+  processingIcon: {
     alignItems: 'center',
     backgroundColor: ui.color.brand.primarySoft,
     borderRadius: ui.radii.full,
@@ -2225,110 +1262,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 80,
   },
-  quickAmount: {
-    borderRadius: ui.radii.xl,
-    flexBasis: '47%',
-    flexGrow: 1,
-    minHeight: 116,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  quickAmountContent: {
-    alignItems: 'flex-start',
-    flex: 1,
-    justifyContent: 'center',
-    paddingHorizontal: ui.spacing[5],
-    paddingVertical: ui.spacing[5],
-  },
-  quickAmountContentWithBadge: {
-    paddingTop: ui.spacing[8],
-  },
-  quickAmountBadge: {
-    backgroundColor: ui.color.accent.coral,
-    borderRadius: ui.radii.full,
-    paddingHorizontal: ui.spacing[3],
-    paddingVertical: ui.spacing[2],
-    position: 'absolute',
-    right: ui.spacing[3],
-    top: ui.spacing[3],
-  },
-  quickAmountBadgeText: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-  },
-  quickAmountBonus: {
-    color: ui.color.status.success,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-    marginTop: ui.spacing[1],
-  },
-  quickAmountSelected: {
-    backgroundColor: 'rgba(62,111,217,0.18)',
-    borderColor: ui.color.status.info,
-    borderWidth: 2,
-  },
-  quickAmountPressable: {
-    flex: 1,
-    minHeight: 116,
-    position: 'relative',
-  },
-  glassPressableContent: {
-    padding: 0,
-  },
-  quickAmountText: {
-    color: ui.color.status.info,
-    fontFamily: ui.font.bold,
-    fontSize: 20,
-    lineHeight: 25,
-  },
-  quickAmountTextSelected: {
-    color: ui.color.status.info,
-  },
   quickGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: ui.spacing[3],
   },
-  previewHeaderRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  previewLink: {
-    minHeight: ui.minTouch,
-    justifyContent: 'center',
-  },
-  previewLinkText: {
-    color: ui.color.status.info,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-  },
-  previewTitle: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.title.fontSize,
-    lineHeight: ui.type.title.lineHeight,
-  },
-  rechargeGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: ui.spacing[4],
-  },
   resultAmount: {
     color: ui.color.text.primary,
     fontFamily: ui.font.bold,
-    fontSize: ui.type.title.fontSize,
-    lineHeight: ui.type.title.lineHeight,
+    fontSize: 26,
+    fontVariant: ['tabular-nums'],
+    lineHeight: 32,
   },
   resultCard: {
     alignItems: 'center',
     gap: ui.spacing[4],
   },
-  resultLottie: {
+  resultIllustration: {
     height: 112,
     width: 112,
   },
@@ -2339,279 +1289,54 @@ const styles = StyleSheet.create({
     lineHeight: ui.type.title.lineHeight,
     textAlign: 'center',
   },
-  rowTitle: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
+  screenContent: {
+    gap: ui.spacing[5],
+  },
+  sectionHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  securityCard: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+    gap: ui.spacing[3],
+  },
+  securityCopy: {
+    flex: 1,
+    gap: ui.spacing[2],
   },
   stack: {
-    gap: ui.spacing[4],
+    gap: ui.spacing[3],
   },
-  sparkleBurst: {
-    alignItems: 'center',
-    bottom: 0,
-    justifyContent: 'center',
-    left: 0,
-    position: 'absolute',
-    right: 0,
-    top: 0,
-  },
-  sparkleDot: {
-    backgroundColor: ui.color.text.inverse,
-    borderRadius: ui.radii.full,
-    height: 8,
-    opacity: 0.86,
-    position: 'absolute',
-    width: 8,
-  },
-  transactionsPill: {
-    alignItems: 'center',
-    backgroundColor: ui.glass.surfaceSoft,
-    borderColor: ui.color.status.info,
-    borderRadius: ui.radii.full,
-    borderWidth: 1.5,
-    flexDirection: 'row',
-    gap: ui.spacing[2],
-    minHeight: 52,
-    paddingHorizontal: ui.spacing[4],
-  },
-  transactionsPillText: {
-    color: ui.color.status.info,
-    fontFamily: ui.font.medium,
-    fontSize: 14,
-    lineHeight: 19,
-  },
-  tabular: {
+  transactionAmount: {
+    fontFamily: ui.font.bold,
+    fontSize: 16,
     fontVariant: ['tabular-nums'],
-  },
-  trustDivider: {
-    backgroundColor: ui.color.text.tertiary,
-    height: 44,
-    opacity: 0.44,
-    width: 1,
-  },
-  trustItem: {
-    alignItems: 'center',
-    flex: 1,
-    gap: ui.spacing[2],
-  },
-  trustItemWrap: {
-    alignItems: 'center',
-    flex: 1,
-    flexDirection: 'row',
-    gap: ui.spacing[4],
-  },
-  trustLabel: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.caption.fontSize,
-    lineHeight: ui.type.caption.lineHeight,
-    textAlign: 'center',
-  },
-  trustStrip: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[4],
-    justifyContent: 'space-between',
-    paddingVertical: ui.spacing[4],
-  },
-  upiAppCheck: {
-    backgroundColor: ui.glass.surfaceStrong,
-    borderRadius: ui.radii.full,
-    position: 'absolute',
-    right: -2,
-    top: -2,
-  },
-  upiAppIcon: {
-    alignItems: 'center',
-    backgroundColor: ui.color.brand.primarySoft,
-    borderRadius: ui.radii.full,
-    height: 62,
-    justifyContent: 'center',
-    width: 62,
-  },
-  upiAppIconSelected: {
-    backgroundColor: ui.color.brand.primary,
-  },
-  upiAppInitial: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: 22,
-    lineHeight: 28,
-  },
-  upiAppItem: {
-    alignItems: 'center',
-    flexBasis: '18%',
-    flexGrow: 1,
-    gap: ui.spacing[2],
-    minHeight: 92,
-  },
-  upiAppLabel: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-    textAlign: 'center',
-  },
-  upiAppsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: ui.spacing[3],
-  },
-  upiCard: {
-    borderRadius: ui.radii.xxl,
-    gap: ui.spacing[5],
-    paddingHorizontal: ui.spacing[5],
-    paddingVertical: ui.spacing[6],
-  },
-  upiHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-  },
-  upiLogoMark: {
-    borderColor: ui.color.status.success,
-    borderRadius: ui.radii.sm,
-    borderWidth: 1.5,
-    paddingHorizontal: ui.spacing[2],
-    paddingVertical: ui.spacing[1],
-  },
-  upiLogoText: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-  },
-  upiPreference: {
-    color: ui.color.status.success,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-  },
-  upiTitle: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.medium,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-  },
-  walletBackButton: {
-    alignItems: 'center',
-    height: 44,
-    justifyContent: 'center',
-    width: 44,
-  },
-  walletBalanceLabel: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.regular,
-    fontSize: 16,
     lineHeight: 22,
   },
-  walletBalanceStrip: {
-    alignItems: 'center',
-    borderRadius: ui.radii.xxl,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    minHeight: 96,
-    paddingHorizontal: ui.spacing[7],
-  },
-  walletBalanceValue: {
-    color: ui.color.status.info,
-    fontFamily: ui.font.bold,
-    fontSize: 22,
-    lineHeight: 28,
-  },
-  walletBottomAction: {
-    gap: ui.spacing[3],
-  },
-  walletBottomCashback: {
-    color: ui.color.status.success,
-    fontFamily: ui.font.bold,
-    fontSize: ui.type.body.fontSize,
-    lineHeight: ui.type.body.lineHeight,
-    textAlign: 'center',
-  },
-  walletHomeActionButton: {
-    alignItems: 'center',
-    ...ui.shadow.button,
-    backgroundColor: 'rgba(62,111,217,0.58)',
-    borderColor: ui.glass.borderStrong,
-    borderWidth: 1,
-    borderRadius: 28,
-    justifyContent: 'center',
-    minHeight: 58,
-    paddingHorizontal: 18,
-  },
-  walletHomeActionButtonDisabled: {
-    opacity: ui.opacity.disabled,
-  },
-  walletHomeActionText: {
-    color: ui.color.text.inverse,
-    fontFamily: ui.font.bold,
-    fontSize: 18,
-    lineHeight: 24,
-  },
-  walletDebitText: {
-    color: ui.color.text.primary,
-  },
-  walletHeaderRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-    justifyContent: 'space-between',
-  },
-  walletHeaderTitle: {
-    color: ui.color.text.primary,
-    fontFamily: ui.font.bold,
-    fontSize: 22,
-    lineHeight: 28,
-  },
-  walletHeaderTitleRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    flexShrink: 1,
+  transactionAmountWrap: {
+    alignItems: 'flex-end',
     gap: ui.spacing[2],
   },
-  walletScreenContent: {
-    gap: ui.spacing[5],
+  transactionCard: {
+    padding: 0,
   },
-  walletTransactionAmount: {
-    color: ui.color.text.primary,
-    flexShrink: 0,
-    fontFamily: ui.font.bold,
-    fontSize: 16,
-    lineHeight: 22,
-  },
-  walletTransactionCard: {
-    alignItems: 'center',
-    borderRadius: ui.radii.xl,
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-    minHeight: 88,
-    paddingHorizontal: ui.spacing[5],
-    paddingVertical: ui.spacing[4],
-  },
-  walletTransactionCopy: {
+  transactionCopy: {
     flex: 1,
     gap: ui.spacing[1],
-    minWidth: 0,
   },
-  walletTransactionMeta: {
-    color: ui.color.text.tertiary,
-    fontFamily: ui.font.regular,
-    fontSize: ui.type.label.fontSize,
-    lineHeight: ui.type.label.lineHeight,
-  },
-  walletTransactionStack: {
+  transactionPressable: {
+    alignItems: 'center',
+    flexDirection: 'row',
     gap: ui.spacing[3],
+    minHeight: 86,
+    padding: ui.spacing[4],
   },
-  walletTransactionTitle: {
-    color: ui.color.status.info,
+  transactionTitle: {
+    color: ui.color.text.primary,
     fontFamily: ui.font.bold,
-    fontSize: 16,
-    lineHeight: 22,
-  },
-  walletTransactionsPreview: {
-    gap: ui.spacing[3],
+    fontSize: ui.type.body.fontSize,
+    lineHeight: ui.type.body.lineHeight,
   },
 });

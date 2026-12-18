@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useRouter } from 'expo-router';
+import { useLegacySamvadRouter as useRouter } from './navigation';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useSamvadAuthStore } from '@/samvad/auth-state';

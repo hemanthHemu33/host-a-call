@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { queryKeys } from '@connecto/domain';
+
+vi.mock('../finance/finance.adapters', () => ({
+  loadCallerWallet: vi.fn().mockResolvedValue({
+    balance: { amountPaise: 1_500, currency: 'INR' },
+    customerId: 'caller_1',
+    id: 'wallet_1',
+  }),
+  loadWalletTransactions: vi.fn().mockResolvedValue([]),
+}));
 
 import {
   formatMoney,
@@ -9,7 +18,7 @@ import {
 } from './mobileDataHooks';
 
 describe('mobile service-backed data hooks', () => {
-  it('uses stable ids and query keys for current mock flows', () => {
+  it('keeps stable ids and query keys for modules not migrated yet', () => {
     expect(queryKeys.wallet.detail(mobileDataIds.customerId)).toEqual([
       'wallet',
       'customer_1',
@@ -21,7 +30,7 @@ describe('mobile service-backed data hooks', () => {
     ]);
   });
 
-  it('loads customer and host data through frontendServices', async () => {
+  it('loads the migrated wallet through the authenticated API adapter', async () => {
     await expect(mobileDataLoaders.hosts()).resolves.toHaveLength(500);
     await expect(mobileDataLoaders.hosts()).resolves.toContainEqual(
       expect.objectContaining({
@@ -31,7 +40,8 @@ describe('mobile service-backed data hooks', () => {
       }),
     );
     await expect(mobileDataLoaders.wallet()).resolves.toMatchObject({
-      customerId: mobileDataIds.customerId,
+      balance: { amountPaise: 1_500, currency: 'INR' },
+      customerId: 'caller_1',
     });
     await expect(mobileDataLoaders.hostDashboard()).resolves.toMatchObject({
       host: { id: mobileDataIds.hostId },

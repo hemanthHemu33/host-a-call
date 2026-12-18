@@ -33,7 +33,7 @@ const postCallRuntimeConfigSchema = z.object({
 });
 export type PostCallRuntimeConfig = z.infer<typeof postCallRuntimeConfigSchema>;
 
-export const postCallRuntimeConfig = postCallRuntimeConfigSchema.parse({
+const postCallRuntimeConfig = postCallRuntimeConfigSchema.parse({
   finalizationDelayMs: process.env.EXPO_PUBLIC_CONNECTO_POST_CALL_FINALIZE_MS,
 });
 
@@ -41,7 +41,7 @@ type PostCallClock = {
   now: () => Date;
 };
 
-export const defaultPostCallClock: PostCallClock = {
+const defaultPostCallClock: PostCallClock = {
   now: () => new Date(),
 };
 
@@ -58,14 +58,14 @@ export type EnsurePostCallRecordInput = {
   videoDurationMs?: number | undefined;
 };
 
-export type SubmitPostCallRatingInput = {
+type SubmitPostCallRatingInput = {
   callId: string;
   comment: string;
   stars: number;
   tags: PostCallRatingTag[];
 };
 
-export type SubmitPostCallSupportTicketInput = {
+type SubmitPostCallSupportTicketInput = {
   category: PostCallIssueCategory;
   comments: string;
   evidence: PostCallEvidenceMetadata | null;
@@ -503,7 +503,7 @@ export const createMockPostCallAdapter = ({
   };
 };
 
-export const createUnavailablePostCallAdapter = (
+const createUnavailablePostCallAdapter = (
   providerMode: Exclude<typeof mobileRuntimeConfig.providerMode, 'mock'>,
 ): PostCallAdapter => ({
   clear: () => Promise.reject(unavailable(providerMode)),
@@ -522,3 +522,6 @@ export const postCallAdapter =
   mobileRuntimeConfig.providerMode === 'mock'
     ? createMockPostCallAdapter()
     : createUnavailablePostCallAdapter(mobileRuntimeConfig.providerMode);
+
+export const prePersistPostCallRecord = (input: EnsurePostCallRecordInput) =>
+  postCallAdapter.ensureCallRecord(input).then(() => undefined);

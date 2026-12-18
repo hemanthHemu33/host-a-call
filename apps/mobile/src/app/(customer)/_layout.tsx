@@ -182,6 +182,7 @@ export default function CustomerLayout() {
       />
       <Tabs.Screen name="profile-edit" options={{ href: null }} />
       <Tabs.Screen name="settings" options={{ href: null }} />
+      <Tabs.Screen name="device-sessions" options={{ href: null }} />
       <Tabs.Screen name="language-settings" options={{ href: null }} />
       <Tabs.Screen name="motion-settings" options={{ href: null }} />
       <Tabs.Screen name="notifications" options={{ href: null }} />

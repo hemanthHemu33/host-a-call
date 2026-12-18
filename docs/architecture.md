@@ -13,17 +13,24 @@ backend/
   samvad-api/             NestJS + MongoDB canonical API
 packages/
   design-tokens/          Mobile design tokens
+  domain/                 Shared frontend models, validation and client contracts
   eslint-config/
   test-utils/
   tsconfig/
 ```
 
-The mobile app owns its API request/response types in `apps/mobile/src/samvad`.
-It must not import the removed `@connecto/domain` package. The active mobile
-route root is `src/samvad-app`, beginning with Firebase phone verification,
-Samvad token exchange, caller/host registration, and DigiLocker status.
-Legacy fixture screens remain outside the active route tree until their Samvad
-feature integrations are implemented.
+The active mobile route root is `apps/mobile/src/app`, configured by the
+`expo-router` plugin in `app.config.ts`. Its route wrappers use the existing
+feature screens and API adapters under `src/features`, with shared Samvad clients
+under `src/samvad`. The root index renders `features/auth/AuthScreens`' bootstrap.
+The private workspace package `@connecto/domain` still supplies frontend models,
+validation and client contracts; it is not the retired product backend.
+
+`src/samvad-app` contains preserved alternate screens outside the configured route
+root. A legacy KYC test still imports one of them. Their presence does not prove
+they are reachable in the shipped application; changes to them do not establish
+integration of the active feature screens. Do not delete these preserved screens
+or count them as runtime coverage merely to silence unused-code analysis.
 
 The new admin is intentionally not a pnpm workspace package: it has its own
 Git repository and dependency lockfile. Root `dev:admin` and `build:admin`
@@ -206,19 +213,21 @@ sequenceDiagram
 sequenceDiagram
   participant Mobile
   participant API
-  participant PG as PostgreSQL
+  participant Mongo
+  participant Redis
   participant Pay as Payment Provider
-  participant Worker
-  Mobile->>API: POST /v1/payments
-  API->>PG: create payment intent + pending ledger hold
-  API->>Pay: create order or fake checkout intent
-  API-->>Mobile: order payload
+  Mobile->>API: POST /api/v1/payments/create-order
+  API->>Pay: create Razorpay order
+  API->>Mongo: persist order and idempotency key
+  API-->>Mobile: provider order + public key
+  Mobile->>Pay: official native checkout
+  Pay-->>Mobile: order + payment + signature
+  Mobile->>API: POST /api/v1/payments/verify
+  API->>Pay: fetch captured payment truth
   Pay-->>API: payment webhook
-  API->>PG: verify signature and update payment state idempotently
-  API->>PG: insert outbox event
-  Worker->>PG: dispatch reconciliation job
-  Worker->>Pay: fetch provider truth if needed
-  Worker->>PG: finalize ledger postings
+  API->>Redis: acquire per-order finalization lock
+  API->>Mongo: atomically capture payment + credit immutable wallet ledger
+  API-->>Mobile: verified captured payment
 ```
 
 ### Voice Call

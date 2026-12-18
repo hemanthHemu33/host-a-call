@@ -91,6 +91,39 @@ export const Modal = ({ children, visible = true, ...props }: HostProps) =>
 export const NativeModules = {};
 export const Pressable = host('Pressable');
 export const ScrollView = host('ScrollView');
+export function FlatList<T>({
+  ref,
+  data,
+  renderItem,
+  ListFooterComponent,
+  ListHeaderComponent,
+  keyExtractor,
+  ...props
+}: HostProps & {
+  ref?: React.Ref<{
+    scrollToOffset: (options: { offset: number; animated: boolean }) => void;
+  }>;
+  data?: readonly T[];
+  renderItem?: (info: { item: T; index: number }) => React.ReactNode;
+  keyExtractor?: (item: T, index: number) => string;
+  ListFooterComponent?: React.ReactNode;
+  ListHeaderComponent?: React.ReactNode;
+}) {
+  useImperativeHandle(ref, () => ({ scrollToOffset: () => undefined }), []);
+  return React.createElement(
+    'View',
+    props,
+    ListHeaderComponent,
+    data?.map((item, index) =>
+      React.createElement(
+        React.Fragment,
+        { key: keyExtractor?.(item, index) ?? index },
+        renderItem?.({ item, index }),
+      ),
+    ),
+    ListFooterComponent,
+  );
+}
 export const Switch = host('Switch');
 export const Text = host('Text');
 export const TextInput = forwardRef<unknown, HostProps>(function TextInput(

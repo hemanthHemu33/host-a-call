@@ -1,6 +1,11 @@
 import { languageSchema } from '@connecto/domain';
 
 import { secureStorage } from '@/platform/secure-storage';
+import { assertOtpRequestActive } from './otp-request';
+import {
+  assertSamvadSessionVersion,
+  getSamvadSessionVersion,
+} from './samvad-session.storage';
 import {
   authStoreSnapshotSchema,
   hydrateAuthStore,
@@ -10,6 +15,12 @@ import {
 } from '@/store/auth.store';
 
 const authStorageKey = 'connecto.auth.snapshot';
+let writes: Promise<void> = Promise.resolve();
+const writeInOrder = (work: () => Promise<void>) => {
+  const result = writes.then(work);
+  writes = result.catch(() => undefined);
+  return result;
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -55,28 +66,52 @@ const normalizePersistedAuthSnapshot = (input: unknown): AuthStoreSnapshot => {
   return authStoreSnapshotSchema.parse(next);
 };
 
-export const loadPersistedAuthSnapshot =
-  async (): Promise<AuthStoreSnapshot> => {
-    const raw = await secureStorage.getItemAsync(authStorageKey);
+export const loadPersistedAuthSnapshot = async (
+  hydrate = true,
+): Promise<AuthStoreSnapshot> => {
+  await writes;
+  const version = getSamvadSessionVersion();
+  const raw = await secureStorage.getItemAsync(authStorageKey);
+  assertSamvadSessionVersion(version);
 
-    if (raw === null) {
-      return initialAuthStore;
-    }
+  if (raw === null) {
+    return initialAuthStore;
+  }
 
-    try {
-      const parsed = normalizePersistedAuthSnapshot(JSON.parse(raw) as unknown);
-      return hydrateAuthStore(parsed);
-    } catch {
+  try {
+    const parsed = normalizePersistedAuthSnapshot(JSON.parse(raw) as unknown);
+    return hydrate ? hydrateAuthStore(parsed) : parsed;
+  } catch {
+    await writeInOrder(async () => {
+      assertSamvadSessionVersion(version);
       await secureStorage.deleteItemAsync(authStorageKey);
-      return initialAuthStore;
-    }
-  };
+    });
+    assertSamvadSessionVersion(version);
+    return initialAuthStore;
+  }
+};
 
-export const persistAuthSnapshot = async (snapshot: AuthStoreSnapshot) => {
-  await secureStorage.setItemAsync(authStorageKey, JSON.stringify(snapshot));
+export const persistAuthSnapshot = async (
+  snapshot: AuthStoreSnapshot,
+  signal?: AbortSignal,
+  expectedVersion = getSamvadSessionVersion(),
+) => {
+  await writeInOrder(async () => {
+    assertOtpRequestActive(signal);
+    assertSamvadSessionVersion(expectedVersion);
+    await secureStorage.setItemAsync(authStorageKey, JSON.stringify(snapshot));
+    try {
+      assertOtpRequestActive(signal);
+      assertSamvadSessionVersion(expectedVersion);
+    } catch (error) {
+      // This queue still owns the value; a newer snapshot cannot have written yet.
+      await secureStorage.deleteItemAsync(authStorageKey);
+      throw error;
+    }
+  });
   return snapshot;
 };
 
 export const clearPersistedAuthSnapshot = async () => {
-  await secureStorage.deleteItemAsync(authStorageKey);
+  await writeInOrder(() => secureStorage.deleteItemAsync(authStorageKey));
 };

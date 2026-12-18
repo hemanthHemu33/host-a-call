@@ -1,0 +1,140 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Review-only private Redis OSS for Connecto. Version and capacity require acceptance. Credentials are referenced from the approved Doppler mirror.",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "PrivateSubnetIds": {
+      "Type": "List<AWS::EC2::Subnet::Id>"
+    },
+    "TaskSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup::Id"
+    },
+    "EngineVersion": {
+      "Type": "String",
+      "AllowedPattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"
+    },
+    "ParameterFamily": {
+      "Type": "String",
+      "AllowedPattern": "^redis[0-9]+(?:\\.[0-9]+)?$"
+    },
+    "CacheNodeType": {
+      "Type": "String",
+      "AllowedPattern": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
+    },
+    "RuntimeSecretsArn": {
+      "Type": "String"
+    },
+    "StorageKmsKeyArn": {
+      "Type": "String"
+    }
+  },
+  "Rules": {
+    "MumbaiOnly": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Equals": [
+              {
+                "Ref": "AWS::Region"
+              },
+              "ap-south-1"
+            ]
+          },
+          "AssertDescription": "Deploy only in Mumbai"
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "Subnets": {
+      "Type": "AWS::ElastiCache::SubnetGroup",
+      "Properties": {
+        "Description": "Connecto private subnets in different availability zones",
+        "SubnetIds": {
+          "Ref": "PrivateSubnetIds"
+        }
+      }
+    },
+    "SecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Redis accessible only by the Connecto tasks",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 6379,
+            "ToPort": 6379,
+            "SourceSecurityGroupId": {
+              "Ref": "TaskSecurityGroup"
+            }
+          }
+        ]
+      }
+    },
+    "Parameters": {
+      "Type": "AWS::ElastiCache::ParameterGroup",
+      "Properties": {
+        "Description": "Preserve BullMQ keys instead of evicting jobs",
+        "CacheParameterGroupFamily": {
+          "Ref": "ParameterFamily"
+        },
+        "Properties": {
+          "maxmemory-policy": "noeviction"
+        }
+      }
+    },
+    "Redis": {
+      "Type": "AWS::ElastiCache::ReplicationGroup",
+      "DeletionPolicy": "Snapshot",
+      "UpdateReplacePolicy": "Snapshot",
+      "Properties": {
+        "ReplicationGroupDescription": "Connecto isolated Redis",
+        "Engine": "redis",
+        "EngineVersion": {
+          "Ref": "EngineVersion"
+        },
+        "CacheNodeType": {
+          "Ref": "CacheNodeType"
+        },
+        "CacheParameterGroupName": {
+          "Ref": "Parameters"
+        },
+        "CacheSubnetGroupName": {
+          "Ref": "Subnets"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "SecurityGroup"
+          }
+        ],
+        "NumCacheClusters": 2,
+        "MultiAZEnabled": true,
+        "AutomaticFailoverEnabled": true,
+        "AtRestEncryptionEnabled": true,
+        "KmsKeyId": {
+          "Ref": "StorageKmsKeyArn"
+        },
+        "TransitEncryptionEnabled": true,
+        "TransitEncryptionMode": "required",
+        "AuthToken": {
+          "Fn::Sub": "{{resolve:secretsmanager:${RuntimeSecretsArn}:SecretString:REDIS_AUTH_TOKEN}}"
+        },
+        "SnapshotRetentionLimit": 35,
+        "Port": 6379,
+        "AutoMinorVersionUpgrade": false
+      }
+    }
+  },
+  "Outputs": {
+    "PrimaryEndpoint": {
+      "Value": {
+        "Fn::GetAtt": ["Redis", "PrimaryEndPoint.Address"]
+      }
+    }
+  }
+}

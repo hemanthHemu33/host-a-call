@@ -45,6 +45,9 @@ describe('Samvad API client', () => {
       expect.objectContaining({
         body: JSON.stringify({
           deviceFingerprint: device.deviceFingerprint,
+          deviceName: device.deviceName,
+          platform: device.platform,
+          exchangeAttempt: 1,
           idToken: 'firebase-id-token',
           phoneNumber: '+919999999999',
         }),
@@ -260,6 +263,7 @@ describe('Samvad API client', () => {
     });
     const voiceUpload = await api.createVoiceUpload(
       registered.tokens.accessToken,
+      'file:///voice.m4a',
     );
     await api.uploadVoiceRecording('file:///voice.m4a', voiceUpload.uploadUrl);
     await api.saveVoiceIntro(registered.tokens.accessToken, {
@@ -303,6 +307,17 @@ describe('Samvad API client', () => {
       'Bearer access-token',
     );
     const registrationBody = requests[1]?.init?.body;
+    const issuance = requests.find(({ url }) =>
+      url.endsWith('/storage/presigned-upload-url'),
+    );
+    const issuanceBody = issuance?.init?.body;
+    if (typeof issuanceBody !== 'string')
+      throw new Error('Expected a JSON issuance body');
+    expect(JSON.parse(issuanceBody)).toEqual({
+      prefix: 'voice-intro',
+      contentType: 'audio/mp4',
+      byteLength: 11,
+    });
     if (typeof registrationBody !== 'string') {
       throw new Error('Expected a JSON registration request body.');
     }

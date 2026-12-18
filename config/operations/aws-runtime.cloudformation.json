@@ -1,0 +1,2532 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Connecto isolated AWS Mumbai runtime. Review-only; requires approved VPC, keys, Doppler mirror, Atlas/Redis and release acceptance.",
+  "Metadata": {
+    "Connecto::Acceptance": {
+      "Status": "NOT_DEPLOYED",
+      "Region": "ap-south-1",
+      "EvidenceDisposal": "Disabled; recovery anchors and holds remain protected",
+      "ExternalResources": [
+        "MongoDB Atlas replica set and PITR",
+        "ElastiCache Redis TLS/failover",
+        "Private egress",
+        "DNS and TLS",
+        "Verified log archive delivery",
+        "Company Admin static hosting",
+        "Regional backup copies",
+        "Operational on-call topic",
+        "Approved task security group, created before Redis/runtime to avoid a provisioning dependency cycle"
+      ],
+      "Budget": "Cost approval required before creating resources"
+    }
+  },
+  "Parameters": {
+    "Environment": {
+      "Type": "String",
+      "AllowedValues": ["staging", "production"],
+      "Default": "staging"
+    },
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "PublicSubnetIds": {
+      "Type": "List<AWS::EC2::Subnet::Id>",
+      "Description": "At least two public subnets in different availability zones"
+    },
+    "PrivateSubnetIds": {
+      "Type": "List<AWS::EC2::Subnet::Id>",
+      "Description": "At least two private subnets in different zones, with approved provider egress and Atlas/Redis reachability"
+    },
+    "ImageDigest": {
+      "Type": "String",
+      "AllowedPattern": "^.+@sha256:[a-f0-9]{64}$",
+      "Description": "Reviewed immutable API image digest"
+    },
+    "CertificateArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:acm:ap-south-1:[0-9]{12}:certificate/.+$"
+    },
+    "RuntimeSecretsArn": {
+      "Type": "String",
+      "Description": "Approved environment-specific Doppler mirror in Secrets Manager. No secret values in this template."
+    },
+    "SecretKmsKeyArn": {
+      "Type": "String"
+    },
+    "StorageKmsKeyArn": {
+      "Type": "String"
+    },
+    "LogsKmsKeyArn": {
+      "Type": "String",
+      "Description": "Approved key policy must allow the regional CloudWatch Logs service"
+    },
+    "AlertTopicArn": {
+      "Type": "String",
+      "Description": "Approved environment-specific SNS topic with verified operational recipients"
+    },
+    "TaskSecurityGroupId": {
+      "Type": "AWS::EC2::SecurityGroup::Id",
+      "Description": "Approved task security group, created with the VPC before Redis and runtime. Must allow provider HTTPS and private Redis/Atlas egress."
+    }
+  },
+  "Conditions": {
+    "Production": {
+      "Fn::Equals": [
+        {
+          "Ref": "Environment"
+        },
+        "production"
+      ]
+    }
+  },
+  "Rules": {
+    "MumbaiOnly": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Equals": [
+              {
+                "Ref": "AWS::Region"
+              },
+              "ap-south-1"
+            ]
+          },
+          "AssertDescription": "Deploy this runtime only in Mumbai."
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "EvidenceBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "aws:kms",
+                "KMSMasterKeyID": {
+                  "Ref": "StorageKmsKeyArn"
+                }
+              },
+              "BucketKeyEnabled": true
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        },
+        "Tags": [
+          {
+            "Key": "Environment",
+            "Value": {
+              "Ref": "Environment"
+            }
+          },
+          {
+            "Key": "Purpose",
+            "Value": "retention-evidence"
+          }
+        ]
+      }
+    },
+    "LogArchiveBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "aws:kms",
+                "KMSMasterKeyID": {
+                  "Ref": "StorageKmsKeyArn"
+                }
+              },
+              "BucketKeyEnabled": true
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "ApprovedLogRetention",
+              "Status": "Enabled",
+              "ExpirationInDays": 365,
+              "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 365
+              },
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 7
+              }
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "Environment",
+            "Value": {
+              "Ref": "Environment"
+            }
+          },
+          {
+            "Key": "Purpose",
+            "Value": "operational-logs"
+          }
+        ]
+      }
+    },
+    "EvidenceBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "EvidenceBucket"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": ["EvidenceBucket", "Arn"]
+                },
+                {
+                  "Fn::Sub": "${EvidenceBucket.Arn}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "LogArchiveBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "LogArchiveBucket"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": ["LogArchiveBucket", "Arn"]
+                },
+                {
+                  "Fn::Sub": "${LogArchiveBucket.Arn}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ApiLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/connecto/${Environment}/api"
+        },
+        "RetentionInDays": 30,
+        "KmsKeyId": {
+          "Ref": "LogsKmsKeyArn"
+        }
+      }
+    },
+    "WorkerLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/connecto/${Environment}/worker"
+        },
+        "RetentionInDays": 30,
+        "KmsKeyId": {
+          "Ref": "LogsKmsKeyArn"
+        }
+      }
+    },
+    "ArchiveDeliveryRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "firehose.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "WriteLogArchive",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:AbortMultipartUpload",
+                    "s3:GetBucketLocation",
+                    "s3:GetObject",
+                    "s3:ListBucket",
+                    "s3:ListBucketMultipartUploads",
+                    "s3:PutObject"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": ["LogArchiveBucket", "Arn"]
+                    },
+                    {
+                      "Fn::Sub": "${LogArchiveBucket.Arn}/*"
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
+                  "Resource": {
+                    "Ref": "StorageKmsKeyArn"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "LogDelivery": {
+      "Type": "AWS::KinesisFirehose::DeliveryStream",
+      "Properties": {
+        "DeliveryStreamType": "DirectPut",
+        "DeliveryStreamEncryptionConfigurationInput": {
+          "KeyType": "AWS_OWNED_CMK"
+        },
+        "ExtendedS3DestinationConfiguration": {
+          "BucketARN": {
+            "Fn::GetAtt": ["LogArchiveBucket", "Arn"]
+          },
+          "RoleARN": {
+            "Fn::GetAtt": ["ArchiveDeliveryRole", "Arn"]
+          },
+          "Prefix": "logs/!{timestamp:yyyy/MM/dd}/",
+          "ErrorOutputPrefix": "errors/!{firehose:error-output-type}/",
+          "CompressionFormat": "GZIP",
+          "BufferingHints": {
+            "IntervalInSeconds": 60,
+            "SizeInMBs": 5
+          },
+          "EncryptionConfiguration": {
+            "KMSEncryptionConfig": {
+              "AWSKMSKeyARN": {
+                "Ref": "StorageKmsKeyArn"
+              }
+            }
+          }
+        }
+      }
+    },
+    "LogSubscriptionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "logs.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "LogArchiveDelivery",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": ["firehose:PutRecord", "firehose:PutRecordBatch"],
+                  "Resource": {
+                    "Fn::GetAtt": ["LogDelivery", "Arn"]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "ApiLogArchive": {
+      "Type": "AWS::Logs::SubscriptionFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "",
+        "DestinationArn": {
+          "Fn::GetAtt": ["LogDelivery", "Arn"]
+        },
+        "RoleArn": {
+          "Fn::GetAtt": ["LogSubscriptionRole", "Arn"]
+        }
+      }
+    },
+    "WorkerLogArchive": {
+      "Type": "AWS::Logs::SubscriptionFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "",
+        "DestinationArn": {
+          "Fn::GetAtt": ["LogDelivery", "Arn"]
+        },
+        "RoleArn": {
+          "Fn::GetAtt": ["LogSubscriptionRole", "Arn"]
+        }
+      }
+    },
+    "Cluster": {
+      "Type": "AWS::ECS::Cluster",
+      "Properties": {
+        "ClusterSettings": [
+          {
+            "Name": "containerInsights",
+            "Value": "enabled"
+          }
+        ]
+      }
+    },
+    "LoadBalancerSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Public TLS only",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0"
+          }
+        ]
+      }
+    },
+    "LoadBalancer": {
+      "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      "Properties": {
+        "Type": "application",
+        "Scheme": "internet-facing",
+        "Subnets": {
+          "Ref": "PublicSubnetIds"
+        },
+        "SecurityGroups": [
+          {
+            "Ref": "LoadBalancerSecurityGroup"
+          }
+        ],
+        "LoadBalancerAttributes": [
+          {
+            "Key": "idle_timeout.timeout_seconds",
+            "Value": "120"
+          },
+          {
+            "Key": "deletion_protection.enabled",
+            "Value": {
+              "Fn::If": ["Production", "true", "false"]
+            }
+          }
+        ]
+      }
+    },
+    "TargetGroup": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Port": 4000,
+        "Protocol": "HTTP",
+        "TargetType": "ip",
+        "HealthCheckPath": "/api/v1/ready",
+        "HealthCheckIntervalSeconds": 30,
+        "HealthCheckTimeoutSeconds": 10,
+        "HealthyThresholdCount": 2,
+        "UnhealthyThresholdCount": 3,
+        "Matcher": {
+          "HttpCode": "200"
+        },
+        "TargetGroupAttributes": [
+          {
+            "Key": "deregistration_delay.timeout_seconds",
+            "Value": "120"
+          },
+          {
+            "Key": "stickiness.enabled",
+            "Value": "true"
+          },
+          {
+            "Key": "stickiness.type",
+            "Value": "lb_cookie"
+          }
+        ]
+      }
+    },
+    "Listener": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "LoadBalancer"
+        },
+        "Port": 443,
+        "Protocol": "HTTPS",
+        "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
+        "Certificates": [
+          {
+            "CertificateArn": {
+              "Ref": "CertificateArn"
+            }
+          }
+        ],
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "TargetGroup"
+            }
+          }
+        ]
+      }
+    },
+    "ExecutionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "RuntimeConfigurationRead",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "RuntimeSecretsArn"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "kms:Decrypt",
+                  "Resource": {
+                    "Ref": "SecretKmsKeyArn"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "TaskRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "AppendRetentionReceipts",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": ["s3:GetObject", "s3:PutObject"],
+                  "Resource": {
+                    "Fn::Sub": "${EvidenceBucket.Arn}/retention/*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
+                  "Resource": {
+                    "Ref": "StorageKmsKeyArn"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "ApiTask": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "RequiresCompatibilities": ["FARGATE"],
+        "NetworkMode": "awsvpc",
+        "Cpu": "1024",
+        "Memory": "2048",
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": ["ExecutionRole", "Arn"]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": ["TaskRole", "Arn"]
+        },
+        "RuntimePlatform": {
+          "CpuArchitecture": "X86_64",
+          "OperatingSystemFamily": "LINUX"
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "connecto",
+            "Image": {
+              "Ref": "ImageDigest"
+            },
+            "Essential": true,
+            "User": "node",
+            "ReadonlyRootFilesystem": true,
+            "Command": ["node", "dist/main"],
+            "StopTimeout": 120,
+            "PortMappings": [
+              {
+                "ContainerPort": 4000,
+                "Protocol": "tcp"
+              }
+            ],
+            "Environment": [
+              {
+                "Name": "NODE_ENV",
+                "Value": "production"
+              },
+              {
+                "Name": "CONNECTO_DEPLOYMENT_ENV",
+                "Value": {
+                  "Ref": "Environment"
+                }
+              },
+              {
+                "Name": "PORT",
+                "Value": "4000"
+              },
+              {
+                "Name": "API_PREFIX",
+                "Value": "api/v1"
+              },
+              {
+                "Name": "REDIS_TLS",
+                "Value": "true"
+              },
+              {
+                "Name": "REFERRAL_CALLER_ENABLED",
+                "Value": "false"
+              },
+              {
+                "Name": "SENDGRID_REGION",
+                "Value": "global"
+              },
+              {
+                "Name": "RETENTION_ARCHIVE_ENABLED",
+                "Value": "false"
+              },
+              {
+                "Name": "RETENTION_ARCHIVE_BUCKET",
+                "Value": {
+                  "Ref": "EvidenceBucket"
+                }
+              },
+              {
+                "Name": "RETENTION_ARCHIVE_KMS_KEY_ARN",
+                "Value": {
+                  "Ref": "StorageKmsKeyArn"
+                }
+              },
+              {
+                "Name": "AWS_REGION",
+                "Value": {
+                  "Ref": "AWS::Region"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_PAYOUTS_ENABLED",
+                "Value": "0"
+              },
+              {
+                "Name": "RAZORPAYX_ACCOUNT_VALIDATION_ENABLED",
+                "Value": "0"
+              }
+            ],
+            "Secrets": [
+              {
+                "Name": "MONGODB_URI",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:MONGODB_URI::"
+                }
+              },
+              {
+                "Name": "MONGODB_DB_NAME",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:MONGODB_DB_NAME::"
+                }
+              },
+              {
+                "Name": "REDIS_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:REDIS_URL::"
+                }
+              },
+              {
+                "Name": "JWT_ACCESS_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:JWT_ACCESS_SECRET::"
+                }
+              },
+              {
+                "Name": "JWT_REFRESH_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:JWT_REFRESH_SECRET::"
+                }
+              },
+              {
+                "Name": "OTP_PROVIDER",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:OTP_PROVIDER::"
+                }
+              },
+              {
+                "Name": "FIREBASE_PROJECT_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:FIREBASE_PROJECT_ID::"
+                }
+              },
+              {
+                "Name": "FIREBASE_WEB_API_KEY",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:FIREBASE_WEB_API_KEY::"
+                }
+              },
+              {
+                "Name": "FIREBASE_CLIENT_EMAIL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:FIREBASE_CLIENT_EMAIL::"
+                }
+              },
+              {
+                "Name": "FIREBASE_PRIVATE_KEY",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:FIREBASE_PRIVATE_KEY::"
+                }
+              },
+              {
+                "Name": "AGORA_APP_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_APP_ID::"
+                }
+              },
+              {
+                "Name": "AGORA_APP_CERTIFICATE",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_APP_CERTIFICATE::"
+                }
+              },
+              {
+                "Name": "AGORA_RTC_WEBHOOK_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_RTC_WEBHOOK_SECRET::"
+                }
+              },
+              {
+                "Name": "AGORA_CUSTOMER_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_CUSTOMER_ID::"
+                }
+              },
+              {
+                "Name": "AGORA_CUSTOMER_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_CUSTOMER_SECRET::"
+                }
+              },
+              {
+                "Name": "R2_ACCOUNT_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_ACCOUNT_ID::"
+                }
+              },
+              {
+                "Name": "R2_ACCESS_KEY_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_ACCESS_KEY_ID::"
+                }
+              },
+              {
+                "Name": "R2_SECRET_ACCESS_KEY",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_SECRET_ACCESS_KEY::"
+                }
+              },
+              {
+                "Name": "R2_BUCKET_NAME",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_BUCKET_NAME::"
+                }
+              },
+              {
+                "Name": "R2_KYC_BUCKET_NAME",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_KYC_BUCKET_NAME::"
+                }
+              },
+              {
+                "Name": "R2_PUBLIC_URL_PREFIX",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_PUBLIC_URL_PREFIX::"
+                }
+              },
+              {
+                "Name": "CALLER_PHONE_FINGERPRINT_KEYS",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:CALLER_PHONE_FINGERPRINT_KEYS::"
+                }
+              },
+              {
+                "Name": "CORS_ORIGINS",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:CORS_ORIGINS::"
+                }
+              },
+              {
+                "Name": "HTTP_TRUSTED_PROXY_CIDRS",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:HTTP_TRUSTED_PROXY_CIDRS::"
+                }
+              },
+              {
+                "Name": "RAZORPAY_KEY_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAY_KEY_ID::"
+                }
+              },
+              {
+                "Name": "RAZORPAY_KEY_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAY_KEY_SECRET::"
+                }
+              },
+              {
+                "Name": "RAZORPAY_WEBHOOK_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAY_WEBHOOK_SECRET::"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_KEY_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAYX_KEY_ID::"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_KEY_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAYX_KEY_SECRET::"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_SOURCE_ACCOUNT",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAYX_SOURCE_ACCOUNT::"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_WEBHOOK_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAYX_WEBHOOK_SECRET::"
+                }
+              },
+              {
+                "Name": "SENDGRID_API_KEY",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:SENDGRID_API_KEY::"
+                }
+              },
+              {
+                "Name": "SENDGRID_FROM_EMAIL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:SENDGRID_FROM_EMAIL::"
+                }
+              },
+              {
+                "Name": "ADMIN_STAFF_ACCESS_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:ADMIN_STAFF_ACCESS_URL::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_CLIENT_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_CLIENT_ID::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_CLIENT_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_CLIENT_SECRET::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_REDIRECT_URI",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_REDIRECT_URI::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_AUTH_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_AUTH_URL::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_TOKEN_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_TOKEN_URL::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_USER_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_USER_URL::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_DOC_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_DOC_URL::"
+                }
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "ApiLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "api",
+                "mode": "non-blocking",
+                "max-buffer-size": "25m"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "ApiService": {
+      "Type": "AWS::ECS::Service",
+      "DependsOn": ["Listener", "ApiLogArchive"],
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "TaskDefinition": {
+          "Ref": "ApiTask"
+        },
+        "LaunchType": "FARGATE",
+        "PlatformVersion": "1.4.0",
+        "DesiredCount": {
+          "Fn::If": ["Production", 2, 1]
+        },
+        "DeploymentConfiguration": {
+          "MinimumHealthyPercent": 100,
+          "MaximumPercent": 200,
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "DISABLED",
+            "SecurityGroups": [
+              {
+                "Ref": "TaskSecurityGroupId"
+              }
+            ],
+            "Subnets": {
+              "Ref": "PrivateSubnetIds"
+            }
+          }
+        },
+        "HealthCheckGracePeriodSeconds": 90,
+        "LoadBalancers": [
+          {
+            "ContainerName": "connecto",
+            "ContainerPort": 4000,
+            "TargetGroupArn": {
+              "Ref": "TargetGroup"
+            }
+          }
+        ]
+      }
+    },
+    "WorkerTask": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "RequiresCompatibilities": ["FARGATE"],
+        "NetworkMode": "awsvpc",
+        "Cpu": "1024",
+        "Memory": "2048",
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": ["ExecutionRole", "Arn"]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": ["TaskRole", "Arn"]
+        },
+        "RuntimePlatform": {
+          "CpuArchitecture": "X86_64",
+          "OperatingSystemFamily": "LINUX"
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "connecto",
+            "Image": {
+              "Ref": "ImageDigest"
+            },
+            "Essential": true,
+            "User": "node",
+            "ReadonlyRootFilesystem": true,
+            "Command": ["node", "dist/worker"],
+            "StopTimeout": 120,
+            "Environment": [
+              {
+                "Name": "NODE_ENV",
+                "Value": "production"
+              },
+              {
+                "Name": "CONNECTO_DEPLOYMENT_ENV",
+                "Value": {
+                  "Ref": "Environment"
+                }
+              },
+              {
+                "Name": "PORT",
+                "Value": "4000"
+              },
+              {
+                "Name": "API_PREFIX",
+                "Value": "api/v1"
+              },
+              {
+                "Name": "REDIS_TLS",
+                "Value": "true"
+              },
+              {
+                "Name": "REFERRAL_CALLER_ENABLED",
+                "Value": "false"
+              },
+              {
+                "Name": "SENDGRID_REGION",
+                "Value": "global"
+              },
+              {
+                "Name": "RETENTION_ARCHIVE_ENABLED",
+                "Value": "false"
+              },
+              {
+                "Name": "RETENTION_ARCHIVE_BUCKET",
+                "Value": {
+                  "Ref": "EvidenceBucket"
+                }
+              },
+              {
+                "Name": "RETENTION_ARCHIVE_KMS_KEY_ARN",
+                "Value": {
+                  "Ref": "StorageKmsKeyArn"
+                }
+              },
+              {
+                "Name": "AWS_REGION",
+                "Value": {
+                  "Ref": "AWS::Region"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_PAYOUTS_ENABLED",
+                "Value": "0"
+              },
+              {
+                "Name": "RAZORPAYX_ACCOUNT_VALIDATION_ENABLED",
+                "Value": "0"
+              }
+            ],
+            "Secrets": [
+              {
+                "Name": "MONGODB_URI",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:MONGODB_URI::"
+                }
+              },
+              {
+                "Name": "MONGODB_DB_NAME",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:MONGODB_DB_NAME::"
+                }
+              },
+              {
+                "Name": "REDIS_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:REDIS_URL::"
+                }
+              },
+              {
+                "Name": "JWT_ACCESS_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:JWT_ACCESS_SECRET::"
+                }
+              },
+              {
+                "Name": "JWT_REFRESH_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:JWT_REFRESH_SECRET::"
+                }
+              },
+              {
+                "Name": "OTP_PROVIDER",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:OTP_PROVIDER::"
+                }
+              },
+              {
+                "Name": "FIREBASE_PROJECT_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:FIREBASE_PROJECT_ID::"
+                }
+              },
+              {
+                "Name": "FIREBASE_WEB_API_KEY",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:FIREBASE_WEB_API_KEY::"
+                }
+              },
+              {
+                "Name": "FIREBASE_CLIENT_EMAIL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:FIREBASE_CLIENT_EMAIL::"
+                }
+              },
+              {
+                "Name": "FIREBASE_PRIVATE_KEY",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:FIREBASE_PRIVATE_KEY::"
+                }
+              },
+              {
+                "Name": "AGORA_APP_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_APP_ID::"
+                }
+              },
+              {
+                "Name": "AGORA_APP_CERTIFICATE",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_APP_CERTIFICATE::"
+                }
+              },
+              {
+                "Name": "AGORA_RTC_WEBHOOK_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_RTC_WEBHOOK_SECRET::"
+                }
+              },
+              {
+                "Name": "AGORA_CUSTOMER_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_CUSTOMER_ID::"
+                }
+              },
+              {
+                "Name": "AGORA_CUSTOMER_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:AGORA_CUSTOMER_SECRET::"
+                }
+              },
+              {
+                "Name": "R2_ACCOUNT_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_ACCOUNT_ID::"
+                }
+              },
+              {
+                "Name": "R2_ACCESS_KEY_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_ACCESS_KEY_ID::"
+                }
+              },
+              {
+                "Name": "R2_SECRET_ACCESS_KEY",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_SECRET_ACCESS_KEY::"
+                }
+              },
+              {
+                "Name": "R2_BUCKET_NAME",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_BUCKET_NAME::"
+                }
+              },
+              {
+                "Name": "R2_KYC_BUCKET_NAME",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_KYC_BUCKET_NAME::"
+                }
+              },
+              {
+                "Name": "R2_PUBLIC_URL_PREFIX",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:R2_PUBLIC_URL_PREFIX::"
+                }
+              },
+              {
+                "Name": "CALLER_PHONE_FINGERPRINT_KEYS",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:CALLER_PHONE_FINGERPRINT_KEYS::"
+                }
+              },
+              {
+                "Name": "CORS_ORIGINS",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:CORS_ORIGINS::"
+                }
+              },
+              {
+                "Name": "HTTP_TRUSTED_PROXY_CIDRS",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:HTTP_TRUSTED_PROXY_CIDRS::"
+                }
+              },
+              {
+                "Name": "RAZORPAY_KEY_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAY_KEY_ID::"
+                }
+              },
+              {
+                "Name": "RAZORPAY_KEY_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAY_KEY_SECRET::"
+                }
+              },
+              {
+                "Name": "RAZORPAY_WEBHOOK_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAY_WEBHOOK_SECRET::"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_KEY_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAYX_KEY_ID::"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_KEY_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAYX_KEY_SECRET::"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_SOURCE_ACCOUNT",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAYX_SOURCE_ACCOUNT::"
+                }
+              },
+              {
+                "Name": "RAZORPAYX_WEBHOOK_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:RAZORPAYX_WEBHOOK_SECRET::"
+                }
+              },
+              {
+                "Name": "SENDGRID_API_KEY",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:SENDGRID_API_KEY::"
+                }
+              },
+              {
+                "Name": "SENDGRID_FROM_EMAIL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:SENDGRID_FROM_EMAIL::"
+                }
+              },
+              {
+                "Name": "ADMIN_STAFF_ACCESS_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:ADMIN_STAFF_ACCESS_URL::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_CLIENT_ID",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_CLIENT_ID::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_CLIENT_SECRET",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_CLIENT_SECRET::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_REDIRECT_URI",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_REDIRECT_URI::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_AUTH_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_AUTH_URL::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_TOKEN_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_TOKEN_URL::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_USER_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_USER_URL::"
+                }
+              },
+              {
+                "Name": "DIGILOCKER_DOC_URL",
+                "ValueFrom": {
+                  "Fn::Sub": "${RuntimeSecretsArn}:DIGILOCKER_DOC_URL::"
+                }
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "WorkerLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "worker",
+                "mode": "non-blocking",
+                "max-buffer-size": "25m"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "WorkerService": {
+      "Type": "AWS::ECS::Service",
+      "DependsOn": ["WorkerLogArchive"],
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "TaskDefinition": {
+          "Ref": "WorkerTask"
+        },
+        "LaunchType": "FARGATE",
+        "PlatformVersion": "1.4.0",
+        "DesiredCount": {
+          "Fn::If": ["Production", 2, 1]
+        },
+        "DeploymentConfiguration": {
+          "MinimumHealthyPercent": 100,
+          "MaximumPercent": 200,
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "DISABLED",
+            "SecurityGroups": [
+              {
+                "Ref": "TaskSecurityGroupId"
+              }
+            ],
+            "Subnets": {
+              "Ref": "PrivateSubnetIds"
+            }
+          }
+        }
+      }
+    },
+    "ApiPaymentStalledMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "\"PAYMENT_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiPaymentStalled",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiPaymentStalledAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiPaymentStalled",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiPaymentUnavailableMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "\"PAYMENT_RECOVERY_MONITOR_UNAVAILABLE\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiPaymentUnavailable",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiPaymentUnavailableAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiPaymentUnavailable",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiPaymentHeartbeatMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "?\"PAYMENT_RECOVERY_CHECKED\" ?\"PAYMENT_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiPaymentHeartbeat",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiPaymentHeartbeatAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Missing successful recovery monitor heartbeat",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiPaymentHeartbeat",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiPayoutStalledMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "\"PAYOUT_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiPayoutStalled",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiPayoutStalledAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiPayoutStalled",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiPayoutUnavailableMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "\"PAYOUT_RECOVERY_MONITOR_UNAVAILABLE\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiPayoutUnavailable",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiPayoutUnavailableAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiPayoutUnavailable",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiPayoutHeartbeatMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "?\"PAYOUT_RECOVERY_CHECKED\" ?\"PAYOUT_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiPayoutHeartbeat",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiPayoutHeartbeatAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Missing successful recovery monitor heartbeat",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiPayoutHeartbeat",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiSafetyStalledMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "\"CALL_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiSafetyStalled",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiSafetyStalledAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiSafetyStalled",
+        "Statistic": "Sum",
+        "Period": 180,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiSafetyUnavailableMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "\"CALL_RECOVERY_MONITOR_UNAVAILABLE\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiSafetyUnavailable",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiSafetyUnavailableAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiSafetyUnavailable",
+        "Statistic": "Sum",
+        "Period": 180,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiSafetyHeartbeatMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "?\"CALL_RECOVERY_CHECKED\" ?\"CALL_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiSafetyHeartbeat",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiSafetyHeartbeatAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Missing successful recovery monitor heartbeat",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiSafetyHeartbeat",
+        "Statistic": "Sum",
+        "Period": 180,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiReportsFailedMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "\"daily_reports_failed\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiReportsFailed",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiReportsFailedAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiReportsFailed",
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiArchiveFailedMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogs"
+        },
+        "FilterPattern": "\"retention_archive_failed\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "ApiArchiveFailed",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "ApiArchiveFailedAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "ApiArchiveFailed",
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerPaymentStalledMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "\"PAYMENT_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerPaymentStalled",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerPaymentStalledAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerPaymentStalled",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerPaymentUnavailableMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "\"PAYMENT_RECOVERY_MONITOR_UNAVAILABLE\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerPaymentUnavailable",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerPaymentUnavailableAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerPaymentUnavailable",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerPaymentHeartbeatMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "?\"PAYMENT_RECOVERY_CHECKED\" ?\"PAYMENT_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerPaymentHeartbeat",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerPaymentHeartbeatAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Missing successful recovery monitor heartbeat",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerPaymentHeartbeat",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerPayoutStalledMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "\"PAYOUT_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerPayoutStalled",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerPayoutStalledAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerPayoutStalled",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerPayoutUnavailableMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "\"PAYOUT_RECOVERY_MONITOR_UNAVAILABLE\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerPayoutUnavailable",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerPayoutUnavailableAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerPayoutUnavailable",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerPayoutHeartbeatMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "?\"PAYOUT_RECOVERY_CHECKED\" ?\"PAYOUT_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerPayoutHeartbeat",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerPayoutHeartbeatAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Missing successful recovery monitor heartbeat",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerPayoutHeartbeat",
+        "Statistic": "Sum",
+        "Period": 900,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerSafetyStalledMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "\"CALL_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerSafetyStalled",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerSafetyStalledAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerSafetyStalled",
+        "Statistic": "Sum",
+        "Period": 180,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerSafetyUnavailableMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "\"CALL_RECOVERY_MONITOR_UNAVAILABLE\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerSafetyUnavailable",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerSafetyUnavailableAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerSafetyUnavailable",
+        "Statistic": "Sum",
+        "Period": 180,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerSafetyHeartbeatMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "?\"CALL_RECOVERY_CHECKED\" ?\"CALL_RECOVERY_STALLED\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerSafetyHeartbeat",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerSafetyHeartbeatAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Missing successful recovery monitor heartbeat",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerSafetyHeartbeat",
+        "Statistic": "Sum",
+        "Period": 180,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerReportsFailedMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "\"daily_reports_failed\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerReportsFailed",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerReportsFailedAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerReportsFailed",
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "WorkerArchiveFailedMetric": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "WorkerLogs"
+        },
+        "FilterPattern": "\"retention_archive_failed\"",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Connecto/${Environment}"
+            },
+            "MetricName": "WorkerArchiveFailed",
+            "MetricValue": "1",
+            "DefaultValue": 0
+          }
+        ]
+      }
+    },
+    "WorkerArchiveFailedAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Operational recovery requires review",
+        "Namespace": {
+          "Fn::Sub": "Connecto/${Environment}"
+        },
+        "MetricName": "WorkerArchiveFailed",
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ],
+        "OKActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "LogDeliveryFailureAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Archive delivery must be restored before searchable logs expire",
+        "Namespace": "AWS/Firehose",
+        "MetricName": "DeliveryToS3.Success",
+        "Dimensions": [
+          {
+            "Name": "DeliveryStreamName",
+            "Value": {
+              "Ref": "LogDelivery"
+            }
+          }
+        ],
+        "Statistic": "Average",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlertTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiTaskIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "TaskSecurityGroupId"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 4000,
+        "ToPort": 4000,
+        "SourceSecurityGroupId": {
+          "Ref": "LoadBalancerSecurityGroup"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ApiLoadBalancer": {
+      "Value": {
+        "Fn::GetAtt": ["LoadBalancer", "DNSName"]
+      }
+    },
+    "EvidenceBucket": {
+      "Value": {
+        "Ref": "EvidenceBucket"
+      }
+    },
+    "LogArchiveBucket": {
+      "Value": {
+        "Ref": "LogArchiveBucket"
+      }
+    },
+    "TaskRoleArn": {
+      "Value": {
+        "Fn::GetAtt": ["TaskRole", "Arn"]
+      }
+    },
+    "TaskSecurityGroup": {
+      "Value": {
+        "Ref": "TaskSecurityGroupId"
+      }
+    }
+  }
+}

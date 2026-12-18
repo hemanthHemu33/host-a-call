@@ -5,7 +5,7 @@ import {
   activeCallUnlockDurationMs,
   readMonotonicNowMs,
 } from '@/store/call.store';
-import type { ConversationOrbState } from '@/components/animations/registry';
+
 import type { ActiveCallState, ConnectionQuality } from '@connecto/domain';
 
 export type ActiveCallClock = {
@@ -41,7 +41,7 @@ export const formatActiveCallDuration = (durationMs: number) => {
 export const formatRemainingUnlockLabel = (remainingMs: number) =>
   formatActiveCallDuration(remainingMs);
 
-export const estimateActiveCallChargePaise = ({
+const estimateActiveCallChargePaise = ({
   connectedDurationMs,
   videoDurationMs,
   videoRatePaise,
@@ -105,25 +105,6 @@ export const deriveTrustRingStage = (
     : connectedDurationMs >= 90_000
       ? 'steady'
       : 'early';
-
-export const deriveConversationOrbState = ({
-  activeState,
-  celebrationVisible,
-}: {
-  activeState: ActiveCallState;
-  celebrationVisible: boolean;
-}): ConversationOrbState =>
-  celebrationVisible
-    ? 'videoUnlocked'
-    : activeState === 'reconnecting'
-      ? 'reconnecting'
-      : activeState === 'video-requested'
-        ? 'videoRequested'
-        : activeState === 'video'
-          ? 'video'
-          : activeState === 'ended'
-            ? 'ended'
-            : 'voice';
 
 export const deriveNetworkQualityModel = ({
   activeState,

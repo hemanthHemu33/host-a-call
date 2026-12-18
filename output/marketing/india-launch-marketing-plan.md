@@ -45,13 +45,13 @@ The opportunity is credible, but crowded. The first commercial question is wheth
 
 ## 3. Competition and differentiation
 
-| Competitor or substitute | Verified offering | Implication for Connecto |
-|---|---|---|
-| Dostt | Private audio/video conversations, regional languages and listeners; Play shows 10M+ cumulative downloads | Very close competitor. Language and private human conversation are already category expectations. |
-| VoiceClub | Paid voice calling and multiple languages; Play shows 10M+ cumulative downloads | Voice-first positioning alone is insufficient differentiation. |
-| FRND | Regional audio/video, hosted rooms, entertainment, coins and host rewards; Play shows 50M+ cumulative downloads | Competes for both hosts and callers. Direct rupee pricing may be a useful contrast with its coin mechanism. |
-| Sahi – Group Voice Room | Group voice entertainment and gifts | Adjacent competitor for discretionary entertainment spending. |
-| Existing friends, WhatsApp, Instagram and entertainment content | Free communication and attention alternatives | Connecto must deliver an available, attentive host and a reason to pay for another call. |
+| Competitor or substitute                                        | Verified offering                                                                                               | Implication for Connecto                                                                                    |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Dostt                                                           | Private audio/video conversations, regional languages and listeners; Play shows 10M+ cumulative downloads       | Very close competitor. Language and private human conversation are already category expectations.           |
+| VoiceClub                                                       | Paid voice calling and multiple languages; Play shows 10M+ cumulative downloads                                 | Voice-first positioning alone is insufficient differentiation.                                              |
+| FRND                                                            | Regional audio/video, hosted rooms, entertainment, coins and host rewards; Play shows 50M+ cumulative downloads | Competes for both hosts and callers. Direct rupee pricing may be a useful contrast with its coin mechanism. |
+| Sahi – Group Voice Room                                         | Group voice entertainment and gifts                                                                             | Adjacent competitor for discretionary entertainment spending.                                               |
+| Existing friends, WhatsApp, Instagram and entertainment content | Free communication and attention alternatives                                                                   | Connecto must deliver an available, attentive host and a reason to pay for another call.                    |
 
 Sources: [Dostt Play listing](https://play.google.com/store/apps/details?id=live.friend.dostt), [Lokal brands](https://www.lokalapps.com/brands), [VoiceClub paid-service description](https://apps.apple.com/in/app/voiceclub-audio-calling-app/id6747178731), [VoiceClub Play listing](https://play.google.com/store/apps/details?id=com.cplock.voice_club), [FRND Play listing](https://play.google.com/store/apps/details?id=com.dating.for.all), [FRND payment policy](https://frnd.app/payment-policy), [Sahi Play listing](https://play.google.com/store/apps/details?id=com.quyue.ttchat).
 
@@ -61,13 +61,13 @@ The strongest practical differentiation to test is **clear prices + dependable c
 
 ## 4. Who to target
 
-| Segment | Priority | Reason and caveat |
-|---|---|---|
-| Telugu-speaking men, 23–35, interested in ordinary social conversation | First paid-customer hypothesis | Fits the female-host brief; working-age adults may have discretionary spending. Neither gender nor age is proven to produce superior paid retention. |
-| Telugu-speaking adults, 35–44 | Later age test | Could be commercially useful; do not rule it out. Test after the first audience produces enough paid outcomes. |
-| Adults, 18–22 | Organic/beta initially | May generate attention without enough repeat spending; that is a hypothesis to verify, not a finding about every person in this group. |
-| Women who want to be customers | Include in interviews and product validation | Do not assume women only want to host. The current role-selection behavior needs correction before an inclusive customer campaign. |
-| Adult Telugu-speaking prospective hosts | Separate supply-recruitment process | Screen for conversation quality, consent, conduct, language and reliable attendance. Do not mix host recruitment and caller acquisition conversion statistics. |
+| Segment                                                                | Priority                                     | Reason and caveat                                                                                                                                              |
+| ---------------------------------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Telugu-speaking men, 23–35, interested in ordinary social conversation | First paid-customer hypothesis               | Fits the female-host brief; working-age adults may have discretionary spending. Neither gender nor age is proven to produce superior paid retention.           |
+| Telugu-speaking adults, 35–44                                          | Later age test                               | Could be commercially useful; do not rule it out. Test after the first audience produces enough paid outcomes.                                                 |
+| Adults, 18–22                                                          | Organic/beta initially                       | May generate attention without enough repeat spending; that is a hypothesis to verify, not a finding about every person in this group.                         |
+| Women who want to be customers                                         | Include in interviews and product validation | Do not assume women only want to host. The current role-selection behavior needs correction before an inclusive customer campaign.                             |
+| Adult Telugu-speaking prospective hosts                                | Separate supply-recruitment process          | Screen for conversation quality, consent, conduct, language and reliable attendance. Do not mix host recruitment and caller acquisition conversion statistics. |
 
 Product eligibility is 18+. Never target minors or use school/student imagery that could attract minors. Do not build audiences from mental-health conditions, relationship distress, inferred loneliness or other sensitive personal circumstances.
 
@@ -77,12 +77,12 @@ Interview 15–20 eligible prospective callers before advertising. Ask about pri
 
 ## 5. Geographic targeting
 
-| Order | Area | How to use it |
-|---|---|---|
-| 1 | Hyderabad/Secunderabad | Initial pooled customer campaign; one manageable geography and a plausible Telugu working-adult audience. No city-level conversion advantage has been established. |
-| 2 | Vijayawada/Guntur **or** Visakhapatnam | Choose one cluster for the next experiment, using results and host/support availability. Do not launch separate small campaigns in all cities simultaneously. |
-| 3 | Remaining AP/Telangana towns, or Telugu speakers in Bengaluru | Expansion only after the core economics and operational coverage work. |
-| Later | Another language and its chosen regional cluster | Treat as a new market with its own host supply and creatives. |
+| Order | Area                                                          | How to use it                                                                                                                                                      |
+| ----- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1     | Hyderabad/Secunderabad                                        | Initial pooled customer campaign; one manageable geography and a plausible Telugu working-adult audience. No city-level conversion advantage has been established. |
+| 2     | Vijayawada/Guntur **or** Visakhapatnam                        | Choose one cluster for the next experiment, using results and host/support availability. Do not launch separate small campaigns in all cities simultaneously.      |
+| 3     | Remaining AP/Telangana towns, or Telugu speakers in Bengaluru | Expansion only after the core economics and operational coverage work.                                                                                             |
+| Later | Another language and its chosen regional cluster              | Treat as a new market with its own host supply and creatives.                                                                                                      |
 
 Language matters more than physical proximity between caller and host: the service is online. Hosts need not live in the caller's city. City targeting is a practical way to concentrate learning, not a requirement for successful calls.
 
@@ -92,15 +92,15 @@ Begin with scheduled host coverage around a test window such as **7–10 p.m. IS
 
 ## 6. Channels and campaign design
 
-| Channel | Role in this budget | Decision |
-|---|---|---|
-| Meta: Instagram and Facebook | Main paid acquisition channel | Reserve ₹50,000 net media, conditional on product/policy approval. Use app promotion, real native-language video and measurable app events. |
-| Telugu nano/micro creators | Authentic demonstrations and reusable assets | Use part of the ₹10,000 content allowance. Obtain current quotes and usage rights; follower count is not a substitute for audience fit. |
-| Organic Instagram Reels and YouTube Shorts | Product explanations, host introductions, trust | Founder/host-created material; no separate YouTube media budget initially. No guaranteed organic reach. |
-| Opt-in notifications and email | Repeat use and availability updates | Use only after consent and appropriate implementation. Avoid paid remarketing until both eligibility and audience size justify it. |
-| Google App campaigns | Later expansion | Defer during this small initial pilot because certification, budget concentration and conversion volume need to be established. |
-| ShareChat/Moj | Possible later Telugu channel experiment | Regional-language targeting exists, but superior paid-caller economics are unproven. Do not add it merely because it is regional. |
-| LinkedIn, X, broad display, offline hoardings | No launch allocation | Weak initial fit relative to the budget and measurement objective. |
+| Channel                                       | Role in this budget                             | Decision                                                                                                                                    |
+| --------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meta: Instagram and Facebook                  | Main paid acquisition channel                   | Reserve ₹50,000 net media, conditional on product/policy approval. Use app promotion, real native-language video and measurable app events. |
+| Telugu nano/micro creators                    | Authentic demonstrations and reusable assets    | Use part of the ₹10,000 content allowance. Obtain current quotes and usage rights; follower count is not a substitute for audience fit.     |
+| Organic Instagram Reels and YouTube Shorts    | Product explanations, host introductions, trust | Founder/host-created material; no separate YouTube media budget initially. No guaranteed organic reach.                                     |
+| Opt-in notifications and email                | Repeat use and availability updates             | Use only after consent and appropriate implementation. Avoid paid remarketing until both eligibility and audience size justify it.          |
+| Google App campaigns                          | Later expansion                                 | Defer during this small initial pilot because certification, budget concentration and conversion volume need to be established.             |
+| ShareChat/Moj                                 | Possible later Telugu channel experiment        | Regional-language targeting exists, but superior paid-caller economics are unproven. Do not add it merely because it is regional.           |
+| LinkedIn, X, broad display, offline hoardings | No launch allocation                            | Weak initial fit relative to the budget and measurement objective.                                                                          |
 
 ShareChat describes UI-language targeting in its advertiser material; this supports an eventual test, not an ROI prediction. [ShareChat](https://ads.sharechat.com/blog/geographical-targeting-impactful-indic-language-campaigns).
 
@@ -117,16 +117,16 @@ Initial Meta structure:
 
 ## 7. The complete ₹1 lakh allocation
 
-| Line item | Maximum cash allocation | Purpose |
-|---|---:|---|
-| Meta paid media, before invoice tax | ₹50,000 | Staged acquisition experiment |
-| Creators and content production | ₹10,000 | Example allocation: ₹5,000 for small creator trials, ₹5,000 for editing/variants, subject to actual quotes |
-| Host onboarding and limited availability incentives | ₹10,000 | Screening, orientation and narrowly scheduled pilot coverage; separate from ordinary per-call earnings |
-| Customer/referral promotion reserve | ₹5,000 | Cap the real cash cost of any redeemed incentives; do not count face-value credits as revenue |
-| Launch assets and basic measurement setup | ₹5,000 | Store creatives, simple landing information and setup support; assumes founder/developer implementation effort |
-| Tax and invoice-fee allowance | ₹12,000 | Cash buffer above net media and vendor amounts; verify actual invoices |
-| Uncommitted contingency | ₹8,000 | Refund/creative/coverage surprises; retain unless there is a specific need |
-| **Total ceiling** | **₹100,000** | **One pilot, not a recurring commitment** |
+| Line item                                           | Maximum cash allocation | Purpose                                                                                                        |
+| --------------------------------------------------- | ----------------------: | -------------------------------------------------------------------------------------------------------------- |
+| Meta paid media, before invoice tax                 |                 ₹50,000 | Staged acquisition experiment                                                                                  |
+| Creators and content production                     |                 ₹10,000 | Example allocation: ₹5,000 for small creator trials, ₹5,000 for editing/variants, subject to actual quotes     |
+| Host onboarding and limited availability incentives |                 ₹10,000 | Screening, orientation and narrowly scheduled pilot coverage; separate from ordinary per-call earnings         |
+| Customer/referral promotion reserve                 |                  ₹5,000 | Cap the real cash cost of any redeemed incentives; do not count face-value credits as revenue                  |
+| Launch assets and basic measurement setup           |                  ₹5,000 | Store creatives, simple landing information and setup support; assumes founder/developer implementation effort |
+| Tax and invoice-fee allowance                       |                 ₹12,000 | Cash buffer above net media and vendor amounts; verify actual invoices                                         |
+| Uncommitted contingency                             |                  ₹8,000 | Refund/creative/coverage surprises; retain unless there is a specific need                                     |
+| **Total ceiling**                                   |            **₹100,000** | **One pilot, not a recurring commitment**                                                                      |
 
 The tax allowance is a planning reserve, not an individualized tax calculation. For illustration, if the ad invoice applies 18% tax, ₹50,000 net delivery requires ₹59,000 cash; a ₹50,000 tax-inclusive invoice would buy only about ₹42,373 in delivery. Confirm Meta account billing before committing. Google's India billing guidance describes its applicable GST treatment. [Google billing guidance](https://support.google.com/google-ads/answer/2375370?hl=en).
 
@@ -140,26 +140,26 @@ These are **illustrative scenarios, not quoted Indian advertising benchmarks, li
 
 All cases assume the entire ₹50,000 **net media** budget is delivered. In practice, an unsuccessful test should stop before spending it all.
 
-| Assumption | Cautious | Planning case | Strong case |
-|---|---:|---:|---:|
-| CPM: cost per 1,000 impressions | ₹160 | ₹100 | ₹70 |
-| Average frequency per reached account | 2.5 | 2.3 | 2.1 |
-| Outbound/link click-through rate | 0.8% | 1.1% | 1.4% |
-| Click → install | 18% | 22% | 25% |
-| Install → verified registration | 70% | 75% | 80% |
-| Verified registration → first funded, meaningful connected call | 6% | 10% | 12% |
+| Assumption                                                      | Cautious | Planning case | Strong case |
+| --------------------------------------------------------------- | -------: | ------------: | ----------: |
+| CPM: cost per 1,000 impressions                                 |     ₹160 |          ₹100 |         ₹70 |
+| Average frequency per reached account                           |      2.5 |           2.3 |         2.1 |
+| Outbound/link click-through rate                                |     0.8% |          1.1% |        1.4% |
+| Click → install                                                 |      18% |           22% |         25% |
+| Install → verified registration                                 |      70% |           75% |         80% |
+| Verified registration → first funded, meaningful connected call |       6% |           10% |         12% |
 
-| Modeled outcome | Cautious | Planning case | Strong case |
-|---|---:|---:|---:|
-| Impressions, including repeats | 312,500 | 500,000 | 714,286 |
-| Approximate unique paid-ad reach | 125,000 | 217,391 | 340,136 |
-| Outbound clicks | 2,500 | 5,500 | 10,000 |
-| Installs | 450 | 1,210 | 2,500 |
-| Verified registrations | 315 | 908 | 2,000 |
-| First paying callers | 19 | 91 | 240 |
-| Media cost per install | ₹111 | ₹41 | ₹20 |
-| Media cost per first paying caller | ₹2,646 | ₹551 | ₹208 |
-| Entire pilot ceiling ÷ modeled paid-ad payers | ₹5,291 | ₹1,102 | ₹417 |
+| Modeled outcome                               | Cautious | Planning case | Strong case |
+| --------------------------------------------- | -------: | ------------: | ----------: |
+| Impressions, including repeats                |  312,500 |       500,000 |     714,286 |
+| Approximate unique paid-ad reach              |  125,000 |       217,391 |     340,136 |
+| Outbound clicks                               |    2,500 |         5,500 |      10,000 |
+| Installs                                      |      450 |         1,210 |       2,500 |
+| Verified registrations                        |      315 |           908 |       2,000 |
+| First paying callers                          |       19 |            91 |         240 |
+| Media cost per install                        |     ₹111 |           ₹41 |         ₹20 |
+| Media cost per first paying caller            |   ₹2,646 |          ₹551 |        ₹208 |
+| Entire pilot ceiling ÷ modeled paid-ad payers |   ₹5,291 |        ₹1,102 |        ₹417 |
 
 Calculations use unrounded values, so dividing by rounded displayed customer counts may differ slightly.
 
@@ -198,14 +198,14 @@ Track consumed call value, host earnings, platform share and contribution separa
 
 The following findings come from the available checkout, not a production audit:
 
-| Finding | Evidence | Marketing consequence |
-|---|---|---|
-| Route analytics hook is a no-op | `apps/mobile/src/navigation/useRouteAnalytics.ts`, lines 3–6 | Implement and verify the conversion funnel before buying significant traffic. |
-| Minimum top-up is ₹25, while voice-call minimum can be three voice minutes | `features/finance/finance.models.ts:83`; `features/calls/call.preconnect.ts:109` | At the sample ₹10/min rate, a ₹25 top-up cannot start a ₹30-minimum call. Fix before advertising a low entry payment. |
-| Pricing examples disagree | `features/data/MobileDataScreens.tsx:547`; requirements DOCX | Publish one verified price and corresponding host payout/commission basis. |
-| Female onboarding implies a host application | `features/customer-onboarding/customer-onboarding.models.ts:593` | Use explicit customer/host intent; do not route every woman into hosting. |
-| Historical docs mention mock/partial checkout, calling and payouts | `docs/backend-feature-matrix.md` | Test real successful and failed payment/call/refund/payout flows. A typed API method is not proof of a working service. |
-| Backend files were not present in the inspected `backend/` directory | Current checkout observation | Production readiness cannot be certified from this workspace. Existing dated docs are insufficient evidence. |
+| Finding                                                                    | Evidence                                                                         | Marketing consequence                                                                                                   |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Route analytics hook is a no-op                                            | `apps/mobile/src/navigation/useRouteAnalytics.ts`, lines 3–6                     | Implement and verify the conversion funnel before buying significant traffic.                                           |
+| Minimum top-up is ₹25, while voice-call minimum can be three voice minutes | `features/finance/finance.models.ts:83`; `features/calls/call.preconnect.ts:109` | At the sample ₹10/min rate, a ₹25 top-up cannot start a ₹30-minimum call. Fix before advertising a low entry payment.   |
+| Pricing examples disagree                                                  | `features/data/MobileDataScreens.tsx:547`; requirements DOCX                     | Publish one verified price and corresponding host payout/commission basis.                                              |
+| Female onboarding implies a host application                               | `features/customer-onboarding/customer-onboarding.models.ts:593`                 | Use explicit customer/host intent; do not route every woman into hosting.                                               |
+| Historical docs mention mock/partial checkout, calling and payouts         | `docs/backend-feature-matrix.md`                                                 | Test real successful and failed payment/call/refund/payout flows. A typed API method is not proof of a working service. |
+| Backend files were not present in the inspected `backend/` directory       | Current checkout observation                                                     | Production readiness cannot be certified from this workspace. Existing dated docs are insufficient evidence.            |
 
 Before paid acquisition, complete an end-to-end real-device beta covering OTP, payment verification, connected-time billing, audio quality, interrupted calls, refunds, reporting, blocking, host verification and actual host payout. Replace demo host identities, ratings and voice recordings with truthful real content before marketing.
 
@@ -234,11 +234,11 @@ If referrals are implemented reliably, reward only after genuine self-funded, co
 
 Produce three core 15–25 second vertical concepts, then vary opening lines and thumbnails:
 
-| Concept | Content | Proof needed |
-|---|---|---|
+| Concept                  | Content                                                                                    | Proof needed                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
 | Language and personality | A real host speaks Telugu and introduces topics such as films, music or everyday interests | Host permission, accurate identity and a real matching in-app profile |
-| See the price | Screen recording: choose host → visible rupee rate → start voice → call summary | Final working price, real connected-time billing and no hidden costs |
-| Voice and choice | Demonstrate voice-first calling and the host-approved video request | Exact available calling mode, timing, consent and price rules |
+| See the price            | Screen recording: choose host → visible rupee rate → start voice → call summary            | Final working price, real connected-time billing and no hidden costs  |
+| Voice and choice         | Demonstrate voice-first calling and the host-approved video request                        | Exact available calling mode, timing, consent and price rules         |
 
 Example copy for native-speaker adaptation:
 
@@ -252,14 +252,14 @@ Post approximately three useful short videos weekly through the pilot: a host/to
 
 ## 13. Forty-five-day execution and spend gates
 
-| Timing | Work | Net paid-media ceiling |
-|---|---|---:|
-| Days 1–14 | Customer interviews; explicit role/price decisions; 3–5-host roster; real-device beta; store/ad approval; conversion-event verification; initial creatives | ₹0 |
-| Days 15–21 | One geography, one pooled audience, three creative concepts; manually inspect successful and failed calls | ₹7,000 |
-| Days 22–31 | Improve the largest funnel problem; concentrate on useful creative; interview first payers and non-payers | ₹13,000 additional |
-| Days 32–44 | Release remaining media only if paid use and early repeat behavior justify it; consider one sequential city expansion | Up to ₹30,000 additional |
-| Day 45 | Initial decision: stop/fix, continue a narrow test, or retain unspent cash | No automatic new spend |
-| Through approximately day 75 | Observe D30 outcomes for the last acquired users | No additional acquisition budget assumed |
+| Timing                       | Work                                                                                                                                                       |                   Net paid-media ceiling |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------: |
+| Days 1–14                    | Customer interviews; explicit role/price decisions; 3–5-host roster; real-device beta; store/ad approval; conversion-event verification; initial creatives |                                       ₹0 |
+| Days 15–21                   | One geography, one pooled audience, three creative concepts; manually inspect successful and failed calls                                                  |                                   ₹7,000 |
+| Days 22–31                   | Improve the largest funnel problem; concentrate on useful creative; interview first payers and non-payers                                                  |                       ₹13,000 additional |
+| Days 32–44                   | Release remaining media only if paid use and early repeat behavior justify it; consider one sequential city expansion                                      |                 Up to ₹30,000 additional |
+| Day 45                       | Initial decision: stop/fix, continue a narrow test, or retain unspent cash                                                                                 |                   No automatic new spend |
+| Through approximately day 75 | Observe D30 outcomes for the last acquired users                                                                                                           | No additional acquisition budget assumed |
 
 Dates are relative to a ready pilot, not a promise that development and review will finish in 14 days. If the app is not ready, move the schedule; do not buy install traffic against a broken journey.
 

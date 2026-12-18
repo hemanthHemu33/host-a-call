@@ -1,5 +1,37 @@
 # Backend Schema Constraints And Query Plans
 
+## Current NestJS and MongoDB campaign reads (2026-11-25)
+
+The current backend is `backend/samvad-api`, using NestJS and Mongoose/MongoDB.
+The PostgreSQL material below is historical design; its runtime/migration path
+does not exist in this checkout and is not a current execution instruction.
+
+Batch 155 retains ID cursor pagination with thirty response rows and one lookahead
+row, hints the existing `_id_` index, and bounds database execution at five seconds
+per operation. Detail statistics use one aggregation, matching a scalar campaign
+ID and grouping exact scalar delivery statuses, instead of four separate counts.
+The existing `campaignId_1_pushStatus_1` index bounds the matching-record scan.
+Preview lookups and eligibility counts have the same per-operation bound.
+
+Production startup verifies the already declared statistics index: exact name,
+key order `{ campaignId: 1, pushStatus: 1 }`, visible, complete, non-unique and
+simple/default collation. Missing or incompatible indexes prevent startup. No
+new DDL, schema index declaration, migration or remote provisioning is included.
+Verify the reviewed index during an approved compatible rollout before starting
+this backend; do not infer it exists in a deployed database from local tests.
+
+The disposable MongoDB fixture has 66 campaigns and 1,003 notification records,
+including three records for the requested campaign. Two pages return thirty
+distinct rows each with an exclusive cursor. The first page examined 31 keys and
+31 documents; the statistics aggregation examined three keys and three documents.
+The test also proves one statistics aggregation and no count queries. This
+demonstrates the tested access path, not a fleet capacity or latency guarantee.
+Statistics retain the existing notification expiry semantics; preview group
+counts remain upper estimates. See
+[batch 155 evidence](evidence/dev-qa/readiness-batch155-2026-11-25.md).
+
+## Historical PostgreSQL design (2026-08-23)
+
 Date: 2026-08-23
 
 Prompt 07 adds

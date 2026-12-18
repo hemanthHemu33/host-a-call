@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createInrMoney,
   formatRupees,
+  formatAccountingRupees,
   formatSignedTransactionAmount,
   parsePaymentRouteParams,
   parseRupeeAmount,
@@ -13,10 +14,40 @@ import {
 } from './finance.models';
 
 describe('finance models', () => {
+  it('keeps paise visible in debt and restoration amounts without changing legacy formatting', () => {
+    expect(formatAccountingRupees(1)).toBe('₹0.01');
+    expect(formatAccountingRupees(1001)).toBe('₹10.01');
+    expect(
+      formatAccountingRupees(Number.MAX_SAFE_INTEGER).replace(/[₹,]/g, ''),
+    ).toBe('90071992547409.91');
+    const row = {
+      id: 'tx_debt',
+      type: 'debt-repayment' as const,
+      amount: createInrMoney(1),
+      occurredAtIso: '2026-11-21T00:00:00.000Z',
+      referenceId: 'order_1',
+      status: 'posted' as const,
+    };
+    expect(formatSignedTransactionAmount(row)).toBe('-₹0.01');
+    expect(
+      formatSignedTransactionAmount({ ...row, amount: createInrMoney(0) }),
+    ).toBe('₹0.00');
+    expect(transactionTitle(row)).toBe('Chargeback debt repayment');
+    expect(
+      formatSignedTransactionAmount({ ...row, type: 'cash-restoration' }),
+    ).toBe('+₹0.01');
+    expect(
+      formatSignedTransactionAmount({
+        ...row,
+        type: 'account-closure-debit',
+        amount: createInrMoney(0),
+      }),
+    ).toBe('₹0.00');
+  });
   it('formats and validates direct rupee amounts without negative values', () => {
     expect(formatRupees(createInrMoney(25000))).toContain('250');
     expect(createInrMoney(-100).amountPaise).toBe(0);
-    expect(parseRupeeAmount('24')).toMatchObject({
+    expect(parseRupeeAmount('19')).toMatchObject({
       kind: 'invalid',
     });
     expect(parseRupeeAmount('250')).toMatchObject({
@@ -27,6 +58,7 @@ describe('finance models', () => {
     expect(parseRupeeAmount('100.50')).toMatchObject({
       kind: 'invalid',
     });
+    expect(parseRupeeAmount('10001')).toMatchObject({ kind: 'invalid' });
   });
 
   it('parses payment route params safely', () => {
@@ -40,6 +72,8 @@ describe('finance models', () => {
       method: 'card',
       origin: 'call',
       paymentId: 'payment_2',
+      providerOrderId: 'order_2',
+      razorpayKeyId: 'rzp_test_public',
       returnTo: '/call/outgoing',
     });
 
@@ -49,6 +83,8 @@ describe('finance models', () => {
       method: 'card',
       origin: 'call',
       paymentId: 'payment_2',
+      providerOrderId: 'order_2',
+      razorpayKeyId: 'rzp_test_public',
       returnTo: '/call/outgoing',
     });
     expect(pickPaymentCallReturnParams(parsed)).toEqual({
@@ -91,7 +127,25 @@ describe('finance models', () => {
     };
 
     expect(transactionTitle(transaction)).toBe('Voice call');
+    expect(transactionTitle({ ...transaction, type: 'recharge-refund' })).toBe(
+      'Recharge refund',
+    );
+    expect(
+      formatSignedTransactionAmount({
+        ...transaction,
+        type: 'recharge-refund',
+      }),
+    ).toMatch(/^-/);
     expect(formatSignedTransactionAmount(transaction)).toMatch(/-/);
+    expect(
+      transactionTitle({ ...transaction, type: 'account-closure-debit' }),
+    ).toBe('Account closure adjustment');
+    expect(
+      formatSignedTransactionAmount({
+        ...transaction,
+        type: 'account-closure-debit',
+      }),
+    ).toMatch(/^-/);
     expect(statusTone('posted')).toBe('success');
     expect(statusTone('timeout')).toBe('error');
     expect(
@@ -103,5 +157,24 @@ describe('finance models', () => {
         status: 'pending',
       }),
     ).toBe('pending');
+    expect(
+      transactionTitle({ ...transaction, type: 'promotional-credit' }),
+    ).toBe('Welcome credit');
   });
+});
+
+it('labels promotional recovery as a debit and avoids a negative zero amount', () => {
+  const row = {
+    id: 'recovery',
+    type: 'promotional-recovery' as const,
+    amount: createInrMoney(601),
+    occurredAtIso: '2026-12-05T00:00:00.000Z',
+    referenceId: 'referral',
+    status: 'posted' as const,
+  };
+  expect(transactionTitle(row)).toBe('Referral credit recovery');
+  expect(formatSignedTransactionAmount(row)).toMatch(/^-.*6\.01$/);
+  expect(
+    formatSignedTransactionAmount({ ...row, amount: createInrMoney(0) }),
+  ).not.toMatch(/^[+-]/);
 });

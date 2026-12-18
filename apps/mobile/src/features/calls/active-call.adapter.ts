@@ -12,8 +12,6 @@ import type { ActiveVoiceCallSession } from '@/store/call.store';
 import {
   type ActiveCallBackendAdapter,
   type ActiveCallVideoUpgrade,
-  activeCallVideoUpgradeSchema,
-  activeCallVideoUpgradeStatusSchema,
   createHttpActiveCallBackendAdapter,
   createMockActiveCallBackendAdapter,
 } from './active-call.backend';
@@ -25,7 +23,6 @@ import {
   ActiveCallRemoteVideoSurface,
   createMockActiveCallMediaBridge,
   createNativeActiveCallMediaBridge,
-  hasNativeRemoteVideoSurface,
 } from './active-call.media';
 import {
   type ActiveCallSessionPatch,
@@ -36,19 +33,14 @@ import {
 } from './active-call.models';
 import { callPreconnectRuntimeConfig } from './call.preconnect';
 
-export type {
-  ActiveCallSessionPatch,
-  ActiveCallTelemetrySnapshot,
-  RemoteVideoConnectedResult,
-} from './active-call.models';
-export { activeCallVideoUpgradeSchema, activeCallVideoUpgradeStatusSchema };
+export type { ActiveCallTelemetrySnapshot } from './active-call.models';
+
 export type {
   ActiveCallMediaBridgeMode,
   ActiveCallNativeBridge,
-  ActiveCallSurfaceSupport,
 } from './active-call.media';
 export type { ActiveCallVideoUpgrade } from './active-call.backend';
-export { ActiveCallRemoteVideoSurface, hasNativeRemoteVideoSurface };
+export { ActiveCallRemoteVideoSurface };
 
 export interface ActiveCallSessionAdapter {
   activateVideoMode(
@@ -92,7 +84,7 @@ export interface ActiveCallSessionAdapter {
   ): Promise<RemoteVideoConnectedResult>;
 }
 
-export const createActiveCallSessionAdapter = ({
+const createActiveCallSessionAdapter = ({
   backendAdapter,
   mediaBridge,
 }: {

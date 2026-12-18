@@ -7,4 +7,5 @@ android/
 ios/
 .expo/
 dist/
+.native/
 # @end expo-cli

@@ -1,61 +1,79 @@
-name: Backend DB Smoke
+name: Backend database integration
 
 on:
   pull_request:
     paths:
       - '.github/workflows/backend-db-smoke.yml'
-      - 'backend/apps/api/**'
-      - 'backend/apps/worker/**'
-      - 'backend/packages/api-contracts/**'
-      - 'backend/packages/backend-architecture/**'
-      - 'backend/packages/backend-runtime/**'
-      - 'backend/packages/domain/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
+      - '.node-version'
+      - 'backend/samvad-api'
+      - 'backend/samvad-api/**'
+      - 'apps/admin/samvad-admin'
+      - 'apps/admin/samvad-admin/**'
   push:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  migrate-seed:
+  integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: connecto
-          POSTGRES_PASSWORD: connecto
-          POSTGRES_USER: connecto
-        options: >-
-          --health-cmd "pg_isready -U connecto -d connecto"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - '5432:5432'
       redis:
         image: redis:7
+        ports: ['6379:6379']
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - '6379:6379'
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
         with:
-          node-version: '22.11.0'
-      - name: Enable pnpm
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Install backend dependencies
+        run: npm ci --prefix backend/samvad-api
+      - name: Install Admin dependencies for connected approval acceptance
+        run: npm ci --prefix apps/admin/samvad-admin
+      - name: Start disposable MongoDB replica set
+        shell: bash
         run: |
-          corepack enable
-          corepack prepare pnpm@11.7.0 --activate
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Migrate, seed, probe constraints, and capture query plans
+          set -euo pipefail
+          docker run --detach --name samvad-test-mongo --publish 127.0.0.1:27017:27017 mongo:8 --replSet rs0 --bind_ip_all
+          for attempt in {1..40}; do
+            if docker exec samvad-test-mongo mongosh --quiet --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)'; then break; fi
+            sleep 1
+          done
+          docker exec samvad-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for attempt in {1..40}; do
+            if docker exec samvad-test-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Build backend
+        run: npm --prefix backend/samvad-api run build
+      - name: Typecheck backend source and tests
+        run: npm --prefix backend/samvad-api run typecheck:tests
+      - name: Test referral summary operator arguments
+        run: node --test backend/samvad-api/scripts/initialize-referral-summary.test.cjs
+      - name: Test integrity audit report contracts
+        run: npm --prefix backend/samvad-api run test:integrity-cli
+      - name: Test compiled integrity audit against disposable MongoDB
         env:
-          CONNECTO_ENV: test
-          DATABASE_URL: postgres://connecto:connecto@127.0.0.1:5432/connecto
-          REDIS_URL: redis://127.0.0.1:6379/0
-        run: pnpm db:smoke:migrate-seed
+          INTEGRITY_AUDIT_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/connecto_test_integrity?replicaSet=rs0&directConnection=true
+        run: node --test backend/samvad-api/scripts/audit-integrity.live.test.cjs
+      - name: Run all backend tests with real database boundaries
+        env:
+          ADMIN_AUTH_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/connecto_test_admin_auth?replicaSet=rs0&directConnection=true
+          HOSTS_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/connecto_test_hosts?replicaSet=rs0&directConnection=true
+          HOST_PROFILE_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/connecto_test_profile?replicaSet=rs0&directConnection=true
+          SETTLEMENT_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/connecto_test_settlement?replicaSet=rs0&directConnection=true
+          FEEDBACK_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/feedback_test?replicaSet=rs0&directConnection=true
+          PRESENCE_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+        run: npm --prefix backend/samvad-api test -- --runInBand

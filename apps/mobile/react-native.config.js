@@ -3,22 +3,7 @@ const path = require('node:path');
 
 const MAX_DIRECT_ANDROID_PACKAGE_ROOT_LENGTH = 90;
 
-const windowsFallbackAndroidSourceDirs = {
-  '@react-native-async-storage/async-storage':
-    'C:/connecto-async-storage/android',
-  '@react-native-community/netinfo': 'C:/connecto-netinfo/android',
-  '@rive-app/react-native': 'C:/connecto-rive/android',
-  '@shopify/react-native-skia':
-    'C:/csk/node_modules/@shopify/react-native-skia/android',
-  'lottie-react-native': 'C:/connecto-lottie/android',
-  'react-native-gesture-handler': 'C:/connecto-rngh/android',
-  'react-native-nitro-modules': 'C:/connecto-nitro/android',
-  'react-native-reanimated': 'C:/connecto-rna/android',
-  'react-native-safe-area-context': 'C:/connecto-safe-area/android',
-  'react-native-screens': 'C:/connecto-screens/android',
-  'react-native-svg': 'C:/connecto-svg/android',
-  'react-native-worklets': 'C:/connecto-rnw/android',
-};
+const windowsFallbackAndroidSourceDirs = require('./scripts/windows-native-module-paths.cjs');
 
 function getPackageRoot(packageName) {
   try {

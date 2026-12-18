@@ -37,6 +37,7 @@ import {
 import { persistAuthSnapshot } from '../auth/auth.storage';
 
 import { customerOnboardingAdapter } from './customer-onboarding.adapters';
+import { validateDateOfBirthInput } from './customer-onboarding.models';
 
 type FlowStep = 'avatar' | 'birthYear' | 'gender' | 'name';
 
@@ -44,8 +45,11 @@ const yearItemHeight = 44;
 const yearWheelVisibleItems = 5;
 const yearWheelHeight = yearItemHeight * yearWheelVisibleItems;
 const yearWheelCenterInset = (yearItemHeight * (yearWheelVisibleItems - 1)) / 2;
+// The screen collects only a year, so the newest selectable year must be adult
+// even for someone born on 31 December of that year.
+const latestCertainlyAdultBirthYear = new Date().getFullYear() - 19;
 const yearOptions = Array.from(
-  { length: new Date().getFullYear() - 1950 + 1 },
+  { length: latestCertainlyAdultBirthYear - 1950 + 1 },
   (_, index) => 1950 + index,
 );
 
@@ -315,6 +319,17 @@ export function CustomerOnboardingProfileFlowScreen() {
   };
 
   const continueFromBirthYear = async () => {
+    if (birthYear > latestCertainlyAdultBirthYear) {
+      setError('You must be at least 18 years old.');
+      return;
+    }
+    const birthYearError = validateDateOfBirthInput(
+      `01/01/${String(birthYear)}`,
+    );
+    if (birthYearError !== null) {
+      setError(birthYearError);
+      return;
+    }
     await persistDraft({
       currentStep: 'profile',
       dateOfBirthInput: `01/01/${String(birthYear)}`,
@@ -323,6 +338,17 @@ export function CustomerOnboardingProfileFlowScreen() {
   };
 
   const finishProfile = async () => {
+    if (birthYear > latestCertainlyAdultBirthYear) {
+      setError('You must be at least 18 years old.');
+      return;
+    }
+    const birthYearError = validateDateOfBirthInput(
+      `01/01/${String(birthYear)}`,
+    );
+    if (birthYearError !== null) {
+      setError(birthYearError);
+      return;
+    }
     const selectedAvatar = resolveCustomerAvatar(selectedAvatarUri, gender);
 
     if (gender === null || selectedAvatar === undefined) {
