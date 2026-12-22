@@ -1,5 +1,5 @@
 import { ChevronDown, Search } from 'lucide-react-native';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   Pressable,
@@ -10,8 +10,14 @@ import {
   View,
   type TextInputProps,
 } from 'react-native';
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
-import { useTriggerHaptic } from './interaction';
+import { useReducedMotion, useTriggerHaptic } from './interaction';
 import { GlassSurface } from './surfaces';
 import { ui } from './theme';
 import type { BaseInteractiveProps, LabelledContent } from './types';
@@ -230,6 +236,58 @@ const otpCellGap = 6;
 const otpCellMaxSize = 48;
 const otpCellMinSize = 38;
 
+function OtpCell({
+  active,
+  digit,
+  disabled,
+  height,
+  testID,
+  width,
+}: {
+  active: boolean;
+  digit: string;
+  disabled: boolean;
+  height: number;
+  testID?: string | undefined;
+  width: number;
+}) {
+  const reducedMotion = useReducedMotion();
+  const scale = useSharedValue(1);
+  useEffect(() => {
+    scale.value = reducedMotion
+      ? 1
+      : withTiming(active ? 1.04 : 1, { duration: 180 });
+    return () => {
+      cancelAnimation(scale);
+    };
+  }, [active, reducedMotion, scale]);
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  return (
+    <Animated.View
+      style={[
+        styles.otpCell,
+        { height, width },
+        active ? styles.otpCellActive : null,
+        disabled ? styles.disabled : null,
+        animatedStyle,
+      ]}
+      testID={testID}
+    >
+      <Text
+        adjustsFontSizeToFit
+        minimumFontScale={0.72}
+        numberOfLines={1}
+        style={styles.otpCellText}
+      >
+        {digit}
+      </Text>
+    </Animated.View>
+  );
+}
+
 export function OTPInput({
   accessibilityLabel = 'One time password',
   disabled = false,
@@ -307,27 +365,17 @@ export function OTPInput({
       />
       <View pointerEvents="none" style={[styles.otpRow, { gap: otpCellGap }]}>
         {cells.map((digit, index) => (
-          <View
+          <OtpCell
+            active={index === activeIndex && !disabled}
+            digit={digit}
+            disabled={disabled}
+            height={cellHeight}
             key={index}
-            style={[
-              styles.otpCell,
-              { height: cellHeight, width: cellSize },
-              index === activeIndex && !disabled ? styles.otpCellActive : null,
-              disabled ? styles.disabled : null,
-            ]}
             testID={
               testID === undefined ? undefined : `${testID}-${String(index)}`
             }
-          >
-            <Text
-              adjustsFontSizeToFit
-              minimumFontScale={0.72}
-              numberOfLines={1}
-              style={styles.otpCellText}
-            >
-              {digit}
-            </Text>
-          </View>
+            width={cellSize}
+          />
         ))}
       </View>
     </Pressable>

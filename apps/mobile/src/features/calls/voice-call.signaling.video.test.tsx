@@ -23,6 +23,9 @@ const { api, handlers, router, socket } = vi.hoisted(() => ({
 }));
 vi.mock('expo-router', () => ({ useRouter: () => router }));
 vi.mock('socket.io-client', () => ({ io: () => socket }));
+vi.mock('./host-availability', () => ({
+  updateHostAvailability: vi.fn(() => Promise.resolve()),
+}));
 vi.mock('@/config/runtime', () => ({
   mobileRuntimeConfig: { apiBaseUrl: 'http://localhost:4000/api/v1' },
 }));

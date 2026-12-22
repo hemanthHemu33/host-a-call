@@ -100,6 +100,7 @@ beforeEach(() => {
   platformPolicyLoader.stop();
   mock.load.mockReset().mockResolvedValue(policy());
   mock.open.mockReset().mockResolvedValue(undefined);
+  mock.replace.mockReset();
   mock.apps.clear();
   mock.links.clear();
   usePlatformPolicy.setState({ phase: 'loading', policy: null });
@@ -109,6 +110,99 @@ afterEach(() => {
   platformPolicyLoader.stop();
 });
 describe('mobile policy boundary', () => {
+  it('does not request availability again for navigation while the policy is fresh', async () => {
+    function Navigator() {
+      const [route, setRoute] = React.useState('/(customer)/home');
+      return (
+        <PlatformPolicyBoundary route={route}>
+          <Pressable
+            testID="navigate"
+            onPress={() => {
+              setRoute('/(customer)/profile');
+            }}
+          >
+            <Text>Navigate</Text>
+          </Pressable>
+        </PlatformPolicyBoundary>
+      );
+    }
+    const view = await render(<Navigator />);
+    try {
+      await waitFor(() => {
+        expect(usePlatformPolicy.getState().phase).toBe('ready');
+      });
+      expect(mock.load).toHaveBeenCalledTimes(1);
+      void fireEvent.press(screen.getByTestId('navigate'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mock.load).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
+    }
+  });
+  it('shows a branded loading state instead of an unavailable screen at startup', async () => {
+    let resolve!: (value: SamvadAppConfig) => void;
+    mock.load.mockReturnValueOnce(
+      new Promise<SamvadAppConfig>((done) => {
+        resolve = done;
+      }),
+    );
+    const view = await render(
+      <PlatformPolicyBoundary route="/(customer)/home">
+        <Text>Home</Text>
+      </PlatformPolicyBoundary>,
+    );
+    try {
+      expect(screen.getByTestId('platform-policy-loading')).toBeTruthy();
+      expect(() => screen.getByText('Checking availability')).toThrow();
+      expect(() => screen.getByText('Try again')).toThrow();
+      await act(async () => {
+        resolve(policy());
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId('platform-policy-block')).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+  it('does not cover an open screen while refreshing a still-fresh policy on return', async () => {
+    let resolve!: (value: SamvadAppConfig) => void;
+    const pending = new Promise<SamvadAppConfig>((done) => {
+      resolve = done;
+    });
+    const view = await render(
+      <PlatformPolicyBoundary route="/(customer)/home">
+        <Text>Home</Text>
+      </PlatformPolicyBoundary>,
+    );
+    try {
+      await waitFor(() => {
+        expect(usePlatformPolicy.getState().phase).toBe('ready');
+      });
+      mock.load.mockReturnValueOnce(pending);
+      await act(async () => {
+        mock.apps.forEach((fn) => {
+          fn('background');
+        });
+        mock.apps.forEach((fn) => {
+          fn('active');
+        });
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId('platform-policy-block')).toBeNull();
+      expect(screen.getByText('Home')).toBeTruthy();
+      await act(async () => {
+        resolve(
+          policy({ maintenance: { active: true, message: 'Maintenance' } }),
+        );
+        await Promise.resolve();
+      });
+      expect(await screen.findByText('Maintenance')).toBeTruthy();
+    } finally {
+      await view.unmount();
+    }
+  });
   it('uses installed identity, applies maintenance on foreground and rechecks incoming links', async () => {
     let mounts = 0;
     let unmounts = 0;
@@ -172,7 +266,7 @@ describe('mobile policy boundary', () => {
     expect(mock.apps.size).toBe(0);
     expect(mock.links.size).toBe(0);
   });
-  it('shows an actionable outage and recovers on explicit retry without clearing the session', async () => {
+  it('returns to sign in on an availability outage without presenting an error card', async () => {
     mock.load.mockRejectedValueOnce(new Error('synthetic outage'));
     const view = await render(
       <PlatformPolicyBoundary route="/(host)/withdrawal">
@@ -180,14 +274,28 @@ describe('mobile policy boundary', () => {
       </PlatformPolicyBoundary>,
     );
     try {
-      expect(
-        await screen.findByText('Could not check availability'),
-      ).toBeTruthy();
-      void fireEvent.press(screen.getByText('Try again'));
       await waitFor(() => {
-        expect(usePlatformPolicy.getState().phase).toBe('ready');
+        expect(mock.replace).toHaveBeenCalledWith('/(auth)/login');
       });
-      expect(screen.queryByTestId('platform-policy-block')).toBeNull();
+      expect(usePlatformPolicy.getState().phase).toBe('error');
+      expect(() => screen.getByText('Could not check availability')).toThrow();
+    } finally {
+      await view.unmount();
+    }
+  });
+  it('keeps the sign-in recovery route available during an outage', async () => {
+    mock.load.mockRejectedValue(new Error('synthetic outage'));
+    const view = await render(
+      <PlatformPolicyBoundary route="/(auth)/login">
+        <Text>Sign in form</Text>
+      </PlatformPolicyBoundary>,
+    );
+    try {
+      await waitFor(() => {
+        expect(usePlatformPolicy.getState().phase).toBe('error');
+      });
+      expect(screen.getByText('Sign in form')).toBeTruthy();
+      expect(mock.replace).not.toHaveBeenCalled();
     } finally {
       await view.unmount();
     }
@@ -242,16 +350,34 @@ describe('mobile policy boundary', () => {
       userId: 'caller',
     });
     mock.load.mockRejectedValue(new Error('synthetic outage'));
-    const view = await render(
-      <PlatformPolicyBoundary route="/call/voice">
-        <Text>Call controls</Text>
-      </PlatformPolicyBoundary>,
-    );
+    let setRoute!: (route: string) => void;
+    function Navigator() {
+      const [route, changeRoute] = React.useState('/call/voice');
+      setRoute = changeRoute;
+      return (
+        <PlatformPolicyBoundary route={route}>
+          <Text>Call controls</Text>
+        </PlatformPolicyBoundary>
+      );
+    }
+    const view = await render(<Navigator />);
     try {
       await waitFor(() => {
         expect(usePlatformPolicy.getState().phase).toBe('error');
       });
       expect(screen.queryByTestId('platform-policy-block')).toBeNull();
+      expect(mock.replace).not.toHaveBeenCalled();
+      await act(async () => {
+        setRoute('/(customer)/home');
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(mock.replace).toHaveBeenCalledWith('/call/voice');
+      });
+      await act(async () => {
+        setRoute('/call/voice');
+        await Promise.resolve();
+      });
       mock.load.mockResolvedValue(
         policy({ maintenance: { active: true, message: 'Maintenance' } }),
       );

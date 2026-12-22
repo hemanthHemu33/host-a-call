@@ -205,7 +205,11 @@ function CallerFeedbackSession({
     if (rating === 0 || talkAgain === null) {
       task.finish();
       setValidationError(
-        'Choose a star rating and whether you would talk again.',
+        rating === 0 && talkAgain === null
+          ? 'Choose a star rating and whether you would talk again.'
+          : rating === 0
+            ? 'Choose a star rating.'
+            : 'Choose whether you would talk to this host again.',
       );
       haptics.reject();
       return;

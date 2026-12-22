@@ -53,6 +53,14 @@ describe('installation identity', () => {
     expect(await getDeviceFingerprint()).toBe('install-existing-identity');
     expect(storage.set).not.toHaveBeenCalled();
   });
+  it('does not wait for notification setup when preparing sign-in identity', async () => {
+    notifications.permission.mockClear();
+    const { getSamvadDeviceContext } = await import('./device');
+    const device = await getSamvadDeviceContext(false);
+    expect(device.deviceFingerprint).toMatch(/^install_/);
+    expect(device.platform).toBe('android');
+    expect(notifications.permission).not.toHaveBeenCalled();
+  });
   it('does not return an unpersisted identity and permits retry after a storage failure', async () => {
     storage.set.mockRejectedValueOnce(new Error('Storage unavailable'));
     const { getDeviceFingerprint } = await import('./device');

@@ -138,6 +138,7 @@ const config: ExpoConfig = {
       },
     ],
     './plugins/with-phone-number-hint',
+    './plugins/with-call-foreground-service',
     './plugins/with-android-signing-safeguard',
     [
       './plugins/with-local-api-network-security',
@@ -196,8 +197,12 @@ const config: ExpoConfig = {
   ios: {
     associatedDomains: [`applinks:${runtimeConfig.deepLinkHost}`],
     bundleIdentifier: nativeApplicationId,
+    entitlements: {
+      'com.apple.developer.avfoundation.multitasking-camera-access': true,
+    },
     infoPlist: {
       LSApplicationQueriesSchemes: ['tez', 'phonepe', 'paytmmp'],
+      UIBackgroundModes: ['audio'],
     },
     ...(hasIosGoogleServices
       ? { googleServicesFile: iosGoogleServicesFile }

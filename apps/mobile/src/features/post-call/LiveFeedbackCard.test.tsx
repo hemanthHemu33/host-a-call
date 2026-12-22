@@ -177,6 +177,34 @@ describe('live post-call feedback', () => {
     useAuthStore.setState({ sessionId: null, role: null });
   });
 
+  it('identifies the missing required choice without blaming the selected stars', async () => {
+    await renderCard();
+    expect(await screen.findByText('Rate this call')).toBeTruthy();
+    void fireEvent.press(screen.getByTestId('live-feedback-star-4'));
+    void fireEvent.press(screen.getByTestId('live-feedback-submit'));
+    expect(
+      await screen.findByText(
+        'Choose whether you would talk to this host again.',
+      ),
+    ).toBeTruthy();
+    expect(api.submit).not.toHaveBeenCalled();
+    void fireEvent.press(screen.getByText('Yes'));
+    api.submit.mockResolvedValue({ success: true, feedback: saved });
+    void fireEvent.press(screen.getByTestId('live-feedback-submit'));
+    await waitFor(() => {
+      expect(api.submit).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('asks only for stars when talk-again is already selected', async () => {
+    await renderCard();
+    expect(await screen.findByText('Rate this call')).toBeTruthy();
+    void fireEvent.press(screen.getByText('No'));
+    void fireEvent.press(screen.getByTestId('live-feedback-submit'));
+    expect(await screen.findByText('Choose a star rating.')).toBeTruthy();
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+
   it('starts an empty draft when the same card is reused for another call', async () => {
     await renderCard();
     await chooseFeedback();

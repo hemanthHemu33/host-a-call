@@ -95,18 +95,45 @@ export function createPolicyLoader(
   load: (signal: AbortSignal) => Promise<SamvadAppConfig>,
   write: (state: PolicyState) => void,
   clock = () => performance.now(),
+  wallClock = () => Date.now(),
 ) {
   let controller: AbortController | null = null;
   let pending: Promise<void> | null = null;
   let current: SamvadAppConfig | null = null;
+  let startedAt = 0;
+  let wallStartedAt = 0;
   let expiresAt = 0;
+  let wallExpiresAt = 0;
   let expiry: ReturnType<typeof setTimeout> | undefined;
-  const invalidate = () => {
+  const isFresh = () => {
+    const now = clock();
+    const wall = wallClock();
+    return (
+      current !== null &&
+      now >= startedAt &&
+      now < expiresAt &&
+      wall >= wallStartedAt &&
+      wall < wallExpiresAt
+    );
+  };
+  const cancelPending = () => {
     controller?.abort();
     controller = null;
     pending = null;
+  };
+  const invalidate = () => {
+    cancelPending();
+    if (isFresh()) return;
     clearTimeout(expiry);
     expiresAt = 0;
+    wallExpiresAt = 0;
+    write({ phase: 'loading', policy: current });
+  };
+  const stop = () => {
+    cancelPending();
+    clearTimeout(expiry);
+    expiresAt = 0;
+    wallExpiresAt = 0;
     write({ phase: 'loading', policy: current });
   };
   const refresh = (force = false): Promise<void> => {
@@ -115,30 +142,47 @@ export function createPolicyLoader(
     const request = new AbortController();
     controller = request;
     const started = clock();
-    if (started >= expiresAt) write({ phase: 'loading', policy: current });
+    const wallStarted = wallClock();
+    if (!isFresh()) {
+      clearTimeout(expiry);
+      expiresAt = 0;
+      wallExpiresAt = 0;
+      write({ phase: 'loading', policy: current });
+    }
     const work = (async () => {
       try {
         const policy = await load(request.signal);
         if (controller !== request || request.signal.aborted) return;
         if (
           policy.revision < (current?.revision ?? 0) ||
-          clock() - started >= 60_000
+          clock() < started ||
+          clock() - started >= 60_000 ||
+          wallClock() < wallStarted ||
+          wallClock() - wallStarted >= 60_000
         )
           throw new Error('Policy response is stale.');
         current = policy;
+        startedAt = started;
+        wallStartedAt = wallStarted;
         expiresAt = started + 60_000;
+        wallExpiresAt = wallStarted + 60_000;
         write({ phase: 'ready', policy });
         clearTimeout(expiry);
         expiry = setTimeout(
           () => {
             expiresAt = 0;
-            write({ phase: 'error', policy: current });
+            wallExpiresAt = 0;
+            write({ phase: pending ? 'loading' : 'error', policy: current });
           },
-          Math.max(0, expiresAt - clock()),
+          Math.max(
+            0,
+            Math.min(expiresAt - clock(), wallExpiresAt - wallClock()),
+          ),
         );
       } catch {
         if (controller === request && !request.signal.aborted) {
           expiresAt = 0;
+          wallExpiresAt = 0;
           clearTimeout(expiry);
           write({ phase: 'error', policy: current });
         }
@@ -152,5 +196,6 @@ export function createPolicyLoader(
     pending = work;
     return work;
   };
-  return { refresh, invalidate, stop: invalidate };
+  const ensureFresh = () => (isFresh() ? Promise.resolve() : refresh());
+  return { refresh, ensureFresh, invalidate, stop };
 }

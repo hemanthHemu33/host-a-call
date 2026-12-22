@@ -80,6 +80,51 @@ describe('public legal document API', () => {
     request.mockResolvedValue({ status: 'UNPUBLISHED', documents: [] });
     expect(signInLegalConsent(await getSignInLegalManifest())).toBeUndefined();
   });
+
+  it('distinguishes a legal manifest timeout from a caller cancellation', async () => {
+    vi.useFakeTimers();
+    request.mockImplementation(
+      ({ signal }: { signal: AbortSignal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          });
+        }),
+    );
+    const pending = expect(getSignInLegalManifest()).rejects.toMatchObject({
+      name: 'LegalManifestTimeoutError',
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+  });
+
+  it('keeps a caller-cancelled legal manifest request cancelled', async () => {
+    const controller = new AbortController();
+    request.mockImplementation(
+      ({ signal }: { signal: AbortSignal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          });
+        }),
+    );
+    const pending = expect(
+      getSignInLegalManifest(controller.signal),
+    ).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    controller.abort();
+    await pending;
+  });
+
+  it('classifies a transport-level legal manifest deadline as a timeout', async () => {
+    request.mockRejectedValue(
+      new Error('The request timed out. Check your connection and try again.'),
+    );
+    await expect(getSignInLegalManifest()).rejects.toMatchObject({
+      name: 'LegalManifestTimeoutError',
+    });
+  });
   it.each([
     { status: 'READY', documents: [] },
     {

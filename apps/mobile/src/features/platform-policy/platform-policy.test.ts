@@ -143,6 +143,131 @@ describe('policy routing and feature decisions', () => {
   });
 });
 describe('policy refresh lifecycle', () => {
+  it('reuses a fresh policy during navigation and reloads after expiry', async () => {
+    let now = 1_000;
+    const load = vi
+      .fn<(signal: AbortSignal) => Promise<SamvadAppConfig>>()
+      .mockResolvedValue(policy(1));
+    const runtime = createPolicyLoader(
+      load,
+      vi.fn(),
+      () => now,
+      () => now,
+    );
+    await runtime.refresh();
+    now += 1_000;
+    await runtime.ensureFresh();
+    await runtime.ensureFresh();
+    expect(load).toHaveBeenCalledTimes(1);
+    now += 60_000;
+    await runtime.ensureFresh();
+    expect(load).toHaveBeenCalledTimes(2);
+    runtime.stop();
+  });
+  it('keeps a fresh policy visible during foreground refresh and applies new maintenance immediately', async () => {
+    vi.useFakeTimers();
+    let now = 0;
+    const next = deferred<SamvadAppConfig>();
+    const load = vi
+      .fn<(signal: AbortSignal) => Promise<SamvadAppConfig>>()
+      .mockResolvedValueOnce(policy(1))
+      .mockReturnValueOnce(next.promise);
+    const write = vi.fn();
+    const runtime = createPolicyLoader(load, write, () => now);
+    await runtime.refresh();
+    now = 10_000;
+    runtime.invalidate();
+    const refreshing = runtime.refresh(true);
+    expect(write).toHaveBeenLastCalledWith({
+      phase: 'ready',
+      policy: policy(1),
+    });
+    const maintenance = policy(2);
+    maintenance.maintenance = { active: true, message: 'Maintenance' };
+    next.resolve(maintenance);
+    await refreshing;
+    expect(write).toHaveBeenLastCalledWith({
+      phase: 'ready',
+      policy: maintenance,
+    });
+    runtime.stop();
+  });
+  it('blocks after the original freshness deadline while a refresh is still pending', async () => {
+    vi.useFakeTimers();
+    let now = 0;
+    const next = deferred<SamvadAppConfig>();
+    const load = vi
+      .fn<(signal: AbortSignal) => Promise<SamvadAppConfig>>()
+      .mockResolvedValueOnce(policy(1))
+      .mockReturnValueOnce(next.promise);
+    const write = vi.fn();
+    const runtime = createPolicyLoader(load, write, () => now);
+    await runtime.refresh();
+    now = 59_000;
+    await vi.advanceTimersByTimeAsync(59_000);
+    const refreshing = runtime.refresh(true);
+    expect(write).toHaveBeenLastCalledWith({
+      phase: 'ready',
+      policy: policy(1),
+    });
+    now = 60_000;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(write).toHaveBeenLastCalledWith({
+      phase: 'loading',
+      policy: policy(1),
+    });
+    next.resolve(policy(2));
+    await refreshing;
+    expect(write).toHaveBeenLastCalledWith({
+      phase: 'ready',
+      policy: policy(2),
+    });
+    runtime.stop();
+  });
+  it('expires a cached policy after device sleep even if the monotonic clock pauses', async () => {
+    vi.useFakeTimers();
+    let monotonic = 1_000;
+    let wall = 1_000_000;
+    const load = vi
+      .fn<(signal: AbortSignal) => Promise<SamvadAppConfig>>()
+      .mockResolvedValueOnce(policy(1));
+    const write = vi.fn();
+    const runtime = createPolicyLoader(
+      load,
+      write,
+      () => monotonic,
+      () => wall,
+    );
+    await runtime.refresh();
+    monotonic += 1_000;
+    wall += 61_000;
+    runtime.invalidate();
+    expect(write).toHaveBeenLastCalledWith({
+      phase: 'loading',
+      policy: policy(1),
+    });
+    runtime.stop();
+  });
+  it('invalidates the cached policy if the device wall clock moves backwards', async () => {
+    let monotonic = 1_000;
+    let wall = 1_000_000;
+    const write = vi.fn();
+    const runtime = createPolicyLoader(
+      () => Promise.resolve(policy(1)),
+      write,
+      () => monotonic,
+      () => wall,
+    );
+    await runtime.refresh();
+    monotonic += 1_000;
+    wall -= 1;
+    runtime.invalidate();
+    expect(write).toHaveBeenLastCalledWith({
+      phase: 'loading',
+      policy: policy(1),
+    });
+    runtime.stop();
+  });
   it('deduplicates refresh and ignores an older response after foreground/link invalidation', async () => {
     const first = deferred<SamvadAppConfig>();
     const second = deferred<SamvadAppConfig>();

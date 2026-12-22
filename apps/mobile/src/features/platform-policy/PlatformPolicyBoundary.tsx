@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  ActivityIndicator,
   AppState,
   Keyboard,
   Linking,
@@ -63,6 +64,7 @@ export function PlatformPolicyBoundary({
   const signedIn = useAuthStore((auth) => auth.sessionId !== null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState(false);
+  const redirectedForOutage = useRef<string | null>(null);
 
   useEffect(() => {
     if (!policyEnabled) return;
@@ -86,11 +88,22 @@ export function PlatformPolicyBoundary({
     };
   }, []);
   useEffect(() => {
-    if (policyEnabled) void platformPolicyLoader.refresh();
+    if (policyEnabled) void platformPolicyLoader.ensureFresh();
   }, [route]);
   useEffect(() => {
     if (block !== null) Keyboard.dismiss();
   }, [block]);
+  useEffect(() => {
+    if (block !== 'error') {
+      redirectedForOutage.current = null;
+      return;
+    }
+    const target = continuing ? '/call/voice' : '/(auth)/login';
+    if (redirectedForOutage.current !== target) {
+      redirectedForOutage.current = target;
+      router.replace(target);
+    }
+  }, [block, continuing, router]);
 
   const openUpdate = async () => {
     const url = state.policy?.update.url;
@@ -124,77 +137,94 @@ export function PlatformPolicyBoundary({
           accessibilityViewIsModal
           testID="platform-policy-block"
         >
-          <Screen contentStyle={styles.center}>
-            <Card style={styles.card}>
-              <Text style={styles.title}>
-                {block === 'update'
-                  ? 'Update required'
-                  : block === 'maintenance'
-                    ? 'We’ll be back soon'
-                    : block === 'feature'
-                      ? 'Currently unavailable'
-                      : block === 'loading'
-                        ? 'Checking availability'
-                        : 'Could not check availability'}
-              </Text>
-              <Text style={styles.body}>
-                {block === 'maintenance'
-                  ? state.policy?.maintenance.message
-                  : block === 'update'
-                    ? 'Install the latest version to continue.'
-                    : block === 'feature'
-                      ? 'This feature is temporarily unavailable.'
-                      : block === 'loading'
-                        ? 'Please wait a moment.'
-                        : 'Check your connection and try again.'}
-              </Text>
-              {openError ? (
-                <Text style={styles.body}>
-                  The app store could not be opened. Please try again.
+          {block === 'loading' || block === 'error' ? (
+            <Screen contentStyle={styles.loadingCenter}>
+              <View
+                accessibilityLabel="Loading Connecto"
+                accessibilityRole="progressbar"
+                style={styles.loadingContent}
+                testID="platform-policy-loading"
+              >
+                <Text style={styles.loadingBrand}>
+                  <Text style={styles.loadingBrandName}>Connecto</Text>
+                  <Text style={styles.loadingBrandBang}>!</Text>
                 </Text>
-              ) : null}
-              {block === 'update' ? (
+                <ActivityIndicator
+                  color={ui.color.brand.primary}
+                  size="small"
+                />
+                <Text style={styles.loadingHint}>Getting things ready...</Text>
+              </View>
+            </Screen>
+          ) : (
+            <Screen contentStyle={styles.center}>
+              <Card style={styles.card}>
+                <Text style={styles.title}>
+                  {block === 'update'
+                    ? 'Update required'
+                    : block === 'maintenance'
+                      ? 'We’ll be back soon'
+                      : block === 'feature'
+                        ? 'Currently unavailable'
+                        : 'Could not check availability'}
+                </Text>
+                <Text style={styles.body}>
+                  {block === 'maintenance'
+                    ? state.policy?.maintenance.message
+                    : block === 'update'
+                      ? 'Install the latest version to continue.'
+                      : block === 'feature'
+                        ? 'This feature is temporarily unavailable.'
+                        : 'App availability is temporarily unavailable. Check your connection or try again later.'}
+                </Text>
+                {openError ? (
+                  <Text style={styles.body}>
+                    The app store could not be opened. Please try again.
+                  </Text>
+                ) : null}
+                {block === 'update' ? (
+                  <Button
+                    title="Open update"
+                    loading={opening}
+                    onPress={() => {
+                      void openUpdate();
+                    }}
+                  />
+                ) : null}
                 <Button
-                  title="Open update"
-                  loading={opening}
+                  title="Try again"
+                  disabled={state.phase === 'loading'}
                   onPress={() => {
-                    void openUpdate();
+                    void platformPolicyLoader.refresh(true);
                   }}
                 />
-              ) : null}
-              <Button
-                title="Try again"
-                disabled={state.phase === 'loading'}
-                onPress={() => {
-                  void platformPolicyLoader.refresh(true);
-                }}
-              />
-              {block === 'feature' ? (
-                <Button
-                  title="Go back"
-                  variant="secondary"
-                  onPress={() => {
-                    router.replace('/bootstrap');
-                  }}
-                />
-              ) : null}
-              {block === 'maintenance' || block === 'error' ? (
-                <Button
-                  title={signedIn ? 'Account security' : 'Sign in'}
-                  variant="secondary"
-                  onPress={() => {
-                    router.replace(
-                      signedIn
-                        ? role === 'host'
-                          ? '/(host)/device-sessions'
-                          : '/(customer)/device-sessions'
-                        : '/(auth)/login',
-                    );
-                  }}
-                />
-              ) : null}
-            </Card>
-          </Screen>
+                {block === 'feature' ? (
+                  <Button
+                    title="Go back"
+                    variant="secondary"
+                    onPress={() => {
+                      router.replace('/bootstrap');
+                    }}
+                  />
+                ) : null}
+                {block === 'maintenance' ? (
+                  <Button
+                    title={signedIn ? 'Account security' : 'Sign in'}
+                    variant="secondary"
+                    onPress={() => {
+                      router.replace(
+                        signedIn
+                          ? role === 'host'
+                            ? '/(host)/device-sessions'
+                            : '/(customer)/device-sessions'
+                          : '/(auth)/login',
+                      );
+                    }}
+                  />
+                ) : null}
+              </Card>
+            </Screen>
+          )}
         </View>
       ) : null}
     </View>
@@ -213,6 +243,20 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   center: { justifyContent: 'center' },
+  loadingCenter: { alignItems: 'center', justifyContent: 'center' },
+  loadingContent: { alignItems: 'center', gap: ui.spacing[4] },
+  loadingBrand: {
+    fontFamily: 'cursive',
+    fontSize: 34,
+    lineHeight: 42,
+  },
+  loadingBrandName: { color: '#7869c8' },
+  loadingBrandBang: { color: '#e30d36' },
+  loadingHint: {
+    color: ui.color.text.secondary,
+    fontFamily: ui.font.regular,
+    fontSize: 14,
+  },
   card: { gap: ui.spacing[4] },
   title: {
     color: ui.color.text.primary,

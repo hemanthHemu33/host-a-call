@@ -1,6 +1,6 @@
 import React, { act } from 'react';
 import { render, waitFor } from '@testing-library/react-native';
-import { View } from 'react-native';
+import { AppState, View, type AppStateStatus } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AuthApi from '@/features/auth/samvad-auth.api';
 
@@ -43,6 +43,10 @@ const {
   };
 });
 
+vi.mock('./host-availability', () => ({
+  updateHostAvailability: vi.fn(() => Promise.resolve()),
+}));
+
 vi.mock('socket.io-client', () => ({ io: () => socket }));
 vi.mock('expo-router', () => ({ useRouter: () => router }));
 vi.mock('@/config/runtime', () => ({
@@ -71,6 +75,7 @@ vi.mock('./voice-call.state', () => ({
 }));
 
 import { useVoiceCallSignaling } from './voice-call.signaling';
+import { updateHostAvailability } from './host-availability';
 import { SamvadApiError } from '@/features/auth/samvad-auth.api';
 
 function Harness() {
@@ -120,10 +125,129 @@ describe('voice signaling authentication', () => {
 
     handlers.get('signaling_ready')?.();
     expect(socket.emit).toHaveBeenCalledWith('ping_heartbeat');
+    expect(updateHostAvailability).toHaveBeenCalledWith('host-session');
     expect(setSignalingConnected).toHaveBeenCalledWith(true);
     handlers.get('disconnect')?.();
     expect(setSignalingConnected).toHaveBeenLastCalledWith(false);
     await view.unmount();
+  });
+
+  it('refreshes a host immediately when the app returns to the foreground', async () => {
+    let onStateChange!: (value: AppStateStatus) => void;
+    const subscription = vi
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation((_event, callback) => {
+        onStateChange = callback;
+        return { remove: () => undefined };
+      });
+    const view = await render(<Harness />);
+    try {
+      await waitFor(() => {
+        expect(socket.connect).toHaveBeenCalled();
+      });
+      handlers.get('signaling_ready')?.();
+      vi.mocked(updateHostAvailability).mockClear();
+      socket.emit.mockClear();
+      await act(async () => {
+        onStateChange('active');
+        await Promise.resolve();
+      });
+      expect(updateHostAvailability).toHaveBeenCalledWith('host-session');
+      expect(socket.emit).toHaveBeenCalledWith('ping_heartbeat');
+    } finally {
+      await view.unmount();
+      subscription.mockRestore();
+    }
+  });
+
+  it.each([true, false])(
+    'sets a returning host online even when signaling ready is %s',
+    async (ready) => {
+      let onStateChange!: (value: AppStateStatus) => void;
+      const subscription = vi
+        .spyOn(AppState, 'addEventListener')
+        .mockImplementation((_event, callback) => {
+          onStateChange = callback;
+          return { remove: () => undefined };
+        });
+      const view = await render(<Harness />);
+      try {
+        await waitFor(() => {
+          expect(socket.connect).toHaveBeenCalled();
+        });
+        if (ready) handlers.get('signaling_ready')?.();
+        vi.mocked(updateHostAvailability).mockClear();
+        await act(async () => {
+          onStateChange('background');
+          onStateChange('inactive');
+          onStateChange('active');
+          await Promise.resolve();
+        });
+        expect(updateHostAvailability).toHaveBeenCalledWith(
+          'host-session',
+          true,
+        );
+      } finally {
+        await view.unmount();
+        subscription.mockRestore();
+      }
+    },
+  );
+
+  it('does not force a host online after an inactive transition', async () => {
+    let onStateChange!: (value: AppStateStatus) => void;
+    const subscription = vi
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation((_event, callback) => {
+        onStateChange = callback;
+        return { remove: () => undefined };
+      });
+    const view = await render(<Harness />);
+    try {
+      await waitFor(() => {
+        expect(socket.connect).toHaveBeenCalled();
+      });
+      handlers.get('signaling_ready')?.();
+      vi.mocked(updateHostAvailability).mockClear();
+      await act(async () => {
+        onStateChange('inactive');
+        onStateChange('active');
+        await Promise.resolve();
+      });
+      expect(updateHostAvailability).toHaveBeenCalledWith('host-session');
+      expect(updateHostAvailability).not.toHaveBeenCalledWith(
+        'host-session',
+        true,
+      );
+    } finally {
+      await view.unmount();
+      subscription.mockRestore();
+    }
+  });
+
+  it('restores an expired presence only while signaling is ready and no call is active', async () => {
+    const view = await render(<Harness />);
+    try {
+      await waitFor(() => {
+        expect(socket.connect).toHaveBeenCalled();
+      });
+      handlers.get('signaling_ready')?.();
+      vi.mocked(updateHostAvailability).mockClear();
+      handlers.get('pong_heartbeat')?.({ presenceRefreshed: true });
+      handlers.get('pong_heartbeat')?.({});
+      expect(updateHostAvailability).not.toHaveBeenCalled();
+      handlers.get('pong_heartbeat')?.({ presenceRefreshed: false });
+      expect(updateHostAvailability).toHaveBeenCalledTimes(1);
+      expect(updateHostAvailability).toHaveBeenCalledWith('host-session');
+      state.active = { sessionId: 'active-call', state: 'ACTIVE_VOICE' };
+      handlers.get('pong_heartbeat')?.({ presenceRefreshed: false });
+      handlers.get('disconnect')?.();
+      state.active = null;
+      handlers.get('pong_heartbeat')?.({ presenceRefreshed: false });
+      expect(updateHostAvailability).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
+    }
   });
 
   const start = async () => {

@@ -6,30 +6,35 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { EarnedBonusCelebration } from './EarnedBonusCelebration';
 import {
+  ArrowLeft,
   Camera,
   CameraOff,
   Mic,
   MicOff,
-  Phone,
   PhoneOff,
   SwitchCamera,
   Video,
   Volume2,
 } from 'lucide-react-native';
 import { RtcSurfaceView } from './RtcSurfaceView';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   AppState,
+  Easing,
+  Platform,
+  Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { ScrollScreen } from '@/components/layout';
-import { Button } from '@/components/ui/controls';
-import { BackHeader } from '@/components/ui/navigation';
+import { CallScreen, ScrollScreen } from '@/components/layout';
+import { Button, CallControlButton } from '@/components/ui/controls';
 import {
   Card,
+  Avatar,
   EmptyState,
   ErrorState,
   Skeleton,
@@ -37,9 +42,10 @@ import {
 import { ui } from '@/components/ui/theme';
 import { useDiscoveryCallTargetQuery } from '@/features/discovery/discovery.hooks';
 import { LiveFeedbackCard } from '@/features/post-call/LiveFeedbackCard';
-import { useHaptics } from '@/motion/MotionProvider';
+import { useHaptics, useReducedMotionEnabled } from '@/motion/MotionProvider';
 import { appRoutes } from '@/navigation/routes';
 import { useAuthStore } from '@/store/auth.store';
+import { getSamvadSessionVersion } from '@/features/auth/samvad-session.storage';
 import {
   acceptVoiceCall,
   endVoiceCall,
@@ -59,6 +65,7 @@ import {
   ensureCallCameraPermission,
   ensureVoiceMicrophonePermission,
   isVoiceMediaConnected,
+  startCallPictureInPicture,
   setCallCameraMuted,
   setCallVideoEnabled,
   setVoiceMuted,
@@ -67,6 +74,13 @@ import {
 } from './voice-call.media';
 import { captureLiveCallScope, useLiveCallStore } from './voice-call.state';
 import { settleSuspendedCallVideo } from './voice-call.video-recovery';
+import { useCallRinging } from './call-ringing';
+import { SwipeCallAction } from './SwipeCallAction';
+import {
+  canContinueCallVideo,
+  startCallForegroundService,
+} from './call-foreground-service';
+import { formatLiveCallElapsed } from './live-call-clock';
 
 const ringDurationMs = 30_000;
 const appIsInactive = () =>
@@ -84,14 +98,123 @@ const single = (value: string | string[] | undefined) =>
       ? value[0]
       : undefined;
 
-function CallStatus({ message, title }: { message: string; title: string }) {
+function CallAtmosphere() {
   return (
-    <Card style={styles.card} variant="strong">
-      <Text accessibilityRole="header" style={styles.title}>
+    <LinearGradient
+      colors={[
+        ui.color.brand.primaryPressed,
+        ui.color.brand.primary,
+        ui.color.background.app,
+      ]}
+      locations={[0, 0.6, 1]}
+      style={styles.callAtmosphere}
+    />
+  );
+}
+
+function CallHeader({
+  title,
+  onBack,
+  backLabel = 'Go back',
+}: {
+  title: string;
+  onBack: () => void;
+  backLabel?: string;
+}) {
+  return (
+    <View style={styles.callHeader}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={backLabel}
+        onPress={onBack}
+        style={styles.callBack}
+      >
+        <ArrowLeft color={ui.color.text.inverse} size={22} />
+      </Pressable>
+      <Text accessibilityRole="header" style={styles.callHeaderTitle}>
         {title}
       </Text>
-      <Text style={styles.body}>{message}</Text>
-    </Card>
+    </View>
+  );
+}
+
+function CallStatus({
+  avatarUrl,
+  message,
+  title,
+  compact = false,
+}: {
+  avatarUrl?: string | null;
+  message: string;
+  title: string;
+  compact?: boolean;
+}) {
+  const reducedMotion = useReducedMotionEnabled();
+  const [pulse] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (reducedMotion || compact) return;
+    const animation = Animated.loop(
+      Animated.timing(pulse, {
+        toValue: 1,
+        duration: 2_000,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: true,
+      }),
+    );
+    animation.start();
+    return () => {
+      animation.stop();
+      pulse.setValue(0);
+    };
+  }, [compact, pulse, reducedMotion]);
+  return (
+    <View style={[styles.callHero, compact && styles.callHeroCompact]}>
+      {!compact ? (
+        <View style={styles.callAvatarHalo}>
+          {!reducedMotion ? (
+            <Animated.View
+              pointerEvents="none"
+              testID="live-call-avatar-pulse"
+              style={[
+                styles.callAvatarPulse,
+                {
+                  opacity: pulse.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0.4, 0],
+                  }),
+                  transform: [
+                    {
+                      scale: pulse.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [1, 1.45],
+                      }),
+                    },
+                  ],
+                },
+              ]}
+            />
+          ) : null}
+          <View style={styles.callAvatarRing}>
+            <Avatar
+              label={title}
+              size={108}
+              source={avatarUrl ? { uri: avatarUrl } : undefined}
+            />
+          </View>
+        </View>
+      ) : null}
+      {!compact ? <Text style={styles.callEyebrow}>CONNECTO CALL</Text> : null}
+      <Text
+        accessibilityRole="header"
+        style={[styles.callHeroTitle, compact && styles.callHeroTitleCompact]}
+      >
+        {title}
+      </Text>
+      <View style={styles.callStatusPill}>
+        <View style={styles.callStatusDot} />
+        <Text style={styles.callHeroMessage}>{message}</Text>
+      </View>
+    </View>
   );
 }
 
@@ -99,6 +222,7 @@ export function LiveOutgoingCallScreen() {
   const params = useLocalSearchParams<{
     discoveryAutoConnect?: string;
     discoveryHostId?: string;
+    discoveryHostName?: string;
   }>();
   const hostId = single(params.discoveryHostId);
   const discovery = useDiscoveryCallTargetQuery(hostId);
@@ -110,9 +234,16 @@ export function LiveOutgoingCallScreen() {
   const started = useRef(false);
   const router = useRouter();
   const haptics = useHaptics();
+  useCallRinging(active?.state === 'RINGING' && !busy, 'outgoing');
 
   const start = useCallback(async () => {
     if (busy || host === undefined) return;
+    const ownerId = useAuthStore.getState().sessionId;
+    const sessionVersion = getSamvadSessionVersion();
+    if (ownerId === null) return;
+    const isOwner = () =>
+      useAuthStore.getState().sessionId === ownerId &&
+      getSamvadSessionVersion() === sessionVersion;
     if (host.availability !== 'online') {
       setError(
         'This host is no longer online. Refresh Discovery and choose another host.',
@@ -136,18 +267,48 @@ export function LiveOutgoingCallScreen() {
       if (!(await ensureVoiceMicrophonePermission())) {
         throw new Error('Allow microphone access to start a voice call.');
       }
-      await initiateVoiceCall(host.id);
-      const current = await getActiveCall();
-      if (current === null)
-        throw new Error('The call could not be restored. Please try again.');
-      setActive(current);
+      const initiated = await initiateVoiceCall(host.id);
+      if (!isOwner()) return;
+      const existing = useLiveCallStore.getState().active;
+      if (existing !== null && existing.sessionId !== initiated.sessionId)
+        throw new Error('Another call is already active.');
+      if (existing === null)
+        setActive({
+          acceptedAt: null,
+          appId: null,
+          channelName: initiated.agoraChannelName,
+          peerDisplayName: host.displayName,
+          peerAvatarUrl: host.profileImageUri ?? null,
+          peerId: host.id,
+          requestedAt: new Date(
+            Date.now() -
+              Math.max(0, 30 - initiated.ringDurationSeconds) * 1_000,
+          ).toISOString(),
+          ringDurationSeconds: initiated.ringDurationSeconds,
+          sessionId: initiated.sessionId,
+          state: 'RINGING',
+          token: null,
+          userId: ownerId,
+        });
+      void getActiveCall()
+        .then((current) => {
+          if (!isOwner() || current?.sessionId !== initiated.sessionId) return;
+          const latest = useLiveCallStore.getState().active;
+          if (latest?.sessionId !== initiated.sessionId) return;
+          if (latest.state !== 'RINGING' && current.state === 'RINGING') return;
+          setActive(current);
+        })
+        .catch(() => undefined);
       haptics.success();
     } catch (cause) {
+      if (!isOwner()) return;
+      setError(messageFor(cause));
       const current = await getActiveCall().catch(() => null);
+      if (!isOwner()) return;
       if (current?.peerId === host.id) {
         setActive(current);
+        setError(null);
       } else {
-        setError(messageFor(cause));
         haptics.reject();
       }
     } finally {
@@ -223,17 +384,46 @@ export function LiveOutgoingCallScreen() {
   };
 
   return (
-    <ScrollScreen testID="live-outgoing-call-screen">
-      <BackHeader
+    <CallScreen
+      testID="live-outgoing-call-screen"
+      background={<CallAtmosphere />}
+      callTintColor={ui.color.background.app}
+      controlsUnframed
+      controlsTint="light"
+      controlsOverlayColor="rgba(255,255,255,0.85)"
+      controls={
+        host !== undefined || active !== null ? (
+          active === null ? (
+            <Button
+              title={busy ? 'Connecting…' : 'Start voice call'}
+              onPress={() => void start()}
+              disabled={busy}
+              testID="live-call-start"
+            />
+          ) : (
+            <Button
+              title={busy ? 'Cancelling…' : 'Cancel call'}
+              onPress={() => void cancel()}
+              disabled={busy}
+              icon={PhoneOff}
+              variant="destructive"
+              testID="live-call-cancel"
+            />
+          )
+        ) : undefined
+      }
+    >
+      <CallHeader
         title="Voice call"
-        onPress={() => {
+        onBack={() => {
           router.back();
         }}
       />
       {discovery.isPending && active === null ? (
-        <Card>
-          <Skeleton lines={4} />
-        </Card>
+        <CallStatus
+          title={single(params.discoveryHostName) ?? 'Preparing call'}
+          message="Connecting…"
+        />
       ) : null}
       {discovery.isError && active === null ? (
         <ErrorState
@@ -262,37 +452,21 @@ export function LiveOutgoingCallScreen() {
         <>
           <CallStatus
             title={active?.peerDisplayName ?? host?.displayName ?? 'Voice call'}
+            avatarUrl={active?.peerAvatarUrl ?? host?.profileImageUri}
             message={
               active?.state === 'RINGING'
                 ? 'Ringing. The host has up to 30 seconds to answer.'
                 : busy
-                  ? 'Preparing your call…'
+                  ? 'Connecting your call…'
                   : host
                     ? `Voice calls cost ${money(host.voiceRate.amountPaise)} per billed minute. The first 10 connected seconds are free.`
                     : 'The first 10 connected seconds of a voice call are free.'
             }
           />
           {error !== null ? <Text style={styles.error}>{error}</Text> : null}
-          {active === null ? (
-            <Button
-              title={busy ? 'Preparing…' : 'Start voice call'}
-              onPress={() => void start()}
-              disabled={busy}
-              testID="live-call-start"
-            />
-          ) : (
-            <Button
-              title={busy ? 'Cancelling…' : 'Cancel call'}
-              onPress={() => void cancel()}
-              disabled={busy}
-              icon={PhoneOff}
-              variant="destructive"
-              testID="live-call-cancel"
-            />
-          )}
         </>
       ) : null}
-    </ScrollScreen>
+    </CallScreen>
   );
 }
 
@@ -304,6 +478,7 @@ export function LiveHostIncomingCallScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(0);
+  const pendingAnswer = useRef(false);
   const notifiedSession = useRef<string | null>(null);
   useEffect(() => {
     if (
@@ -351,18 +526,45 @@ export function LiveHostIncomingCallScreen() {
                 1000,
             ),
           );
+  useCallRinging(
+    active?.state === 'RINGING' && remaining > 0 && !busy,
+    'incoming',
+  );
   const answer = async () => {
-    if (active === null || busy) return;
+    if (active === null || busy || pendingAnswer.current) return;
+    pendingAnswer.current = true;
     setBusy(true);
     setError(null);
     try {
       if (!(await ensureVoiceMicrophonePermission()))
         throw new Error('Allow microphone access before answering.');
-      await acceptVoiceCall(active.sessionId);
-      const current = await getActiveCall();
-      if (current === null)
-        throw new Error('The call expired before audio could connect.');
-      setActive(current);
+      const accepted = await acceptVoiceCall(active.sessionId);
+      if (accepted.sessionId !== active.sessionId)
+        throw new Error('The accepted call could not be confirmed.');
+      const current = useLiveCallStore.getState().active;
+      if (
+        current?.sessionId !== active.sessionId ||
+        current.userId !== active.userId
+      )
+        return;
+      if (current.state === 'RINGING' || current.state === 'ACCEPTED')
+        setActive({
+          ...current,
+          state: accepted.state,
+          appId: accepted.appId,
+          channelName: accepted.channelName,
+          token: accepted.hostToken,
+        });
+      else if (
+        ![
+          'CONNECTING',
+          'CONNECTED_GRACE',
+          'ACTIVE_VOICE',
+          'VIDEO_SWITCH_PENDING',
+          'ACTIVE_VIDEO',
+        ].includes(current.state)
+      )
+        return;
       haptics.callAccepted();
       router.replace(appRoutes.callVoice.path);
     } catch (cause) {
@@ -378,6 +580,7 @@ export function LiveHostIncomingCallScreen() {
         haptics.reject();
       }
     } finally {
+      pendingAnswer.current = false;
       setBusy(false);
     }
   };
@@ -396,25 +599,20 @@ export function LiveHostIncomingCallScreen() {
     }
   };
   return (
-    <ScrollScreen testID="live-host-incoming-call-screen">
-      <BackHeader
-        title="Incoming voice call"
-        onPress={() => {
-          router.back();
-        }}
-      />
-      {active?.state === 'RINGING' && remaining > 0 ? (
-        <>
-          <CallStatus
-            title={active.peerDisplayName ?? 'Caller'}
-            message={`Ringing · ${String(remaining)} seconds left to answer`}
-          />
-          <View style={styles.row}>
-            <Button
-              title={busy ? 'Answering…' : 'Answer'}
-              icon={Phone}
+    <CallScreen
+      testID="live-host-incoming-call-screen"
+      background={<CallAtmosphere />}
+      callTintColor={ui.color.background.app}
+      controlsUnframed
+      controlsTint="light"
+      controlsOverlayColor="rgba(255,255,255,0.85)"
+      controls={
+        active?.state === 'RINGING' && remaining > 0 ? (
+          <View style={styles.callControls}>
+            <SwipeCallAction
+              label={busy ? 'Answering…' : 'Swipe to answer'}
               disabled={busy}
-              onPress={() => void answer()}
+              onComplete={answer}
               testID="live-host-answer"
             />
             <Button
@@ -426,6 +624,22 @@ export function LiveHostIncomingCallScreen() {
               testID="live-host-decline"
             />
           </View>
+        ) : undefined
+      }
+    >
+      <CallHeader
+        title="Incoming voice call"
+        onBack={() => {
+          router.back();
+        }}
+      />
+      {active?.state === 'RINGING' && remaining > 0 ? (
+        <>
+          <CallStatus
+            title={active.peerDisplayName ?? 'Caller'}
+            avatarUrl={active.peerAvatarUrl}
+            message={`Ringing · ${String(remaining)} seconds left to answer`}
+          />
         </>
       ) : (
         <EmptyState
@@ -434,7 +648,7 @@ export function LiveHostIncomingCallScreen() {
         />
       )}
       {error !== null ? <Text style={styles.error}>{error}</Text> : null}
-    </ScrollScreen>
+    </CallScreen>
   );
 }
 
@@ -486,8 +700,31 @@ function LiveActiveVoiceCallSession() {
     AppState.currentState !== 'background',
   );
   const [now, setNow] = useState(0);
+  const [clock, setClock] = useState<{
+    connectedAt: string;
+    serverNow: string;
+    receivedAt: number;
+  } | null>(null);
   const [checking, setChecking] = useState(true);
   const activeSessionId = active?.sessionId ?? null;
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (!media?.connectedAt) {
+        setClock(null);
+        return;
+      }
+      const receivedAt = Date.now();
+      setClock({
+        connectedAt: media.connectedAt,
+        serverNow: media.serverNow,
+        receivedAt,
+      });
+      setNow(receivedAt);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [activeSessionId, media?.connectedAt, media?.serverNow]);
   const mediaReady =
     active !== null && active.token !== null && active.appId !== null;
   const videoReady =
@@ -525,6 +762,7 @@ function LiveActiveVoiceCallSession() {
     const isCurrent = captureScope(call);
     if (
       !isCurrent() ||
+      pendingEnd.current ||
       useLiveCallStore.getState().videoRecoveryPending ||
       callGeneration !== useLiveCallStore.getState().generation ||
       pendingVideo.current === callGeneration
@@ -533,7 +771,7 @@ function LiveActiveVoiceCallSession() {
     pendingVideo.current = callGeneration;
     setVideoOperation(callGeneration);
     return {
-      isCurrent,
+      isCurrent: () => isCurrent() && !pendingEnd.current,
       finish: () => {
         if (!isCurrent() || pendingVideo.current !== callGeneration) return;
         pendingVideo.current = null;
@@ -542,23 +780,46 @@ function LiveActiveVoiceCallSession() {
     };
   };
 
-  const recoverVideo = useCallback((call: ActiveCall) => {
-    const isCurrent = captureLiveCallScope(call);
-    void settleSuspendedCallVideo(call).catch(() => {
-      if (isCurrent())
-        useLiveCallStore
-          .getState()
-          .setError(
-            'Could not return to voice. Please retry when the app is active.',
-          );
-    });
-  }, []);
+  const recoverVideo = useCallback(
+    (call: ActiveCall) => {
+      const isCurrent = captureLiveCallScope(call);
+      void settleSuspendedCallVideo(call)
+        .then((next) => {
+          const state = useLiveCallStore.getState();
+          if (
+            isCurrent() &&
+            focused.current &&
+            !appIsInactive() &&
+            state.videoScreenOwner === focusOwner &&
+            next !== null &&
+            next.state === 'ACTIVE_VOICE' &&
+            state.media?.state === 'ACTIVE_VOICE'
+          )
+            state.setVideoControls({ videoSuspended: false });
+        })
+        .catch(() => {
+          if (isCurrent())
+            useLiveCallStore
+              .getState()
+              .setError(
+                'Could not return to voice. Please retry when the app is active.',
+              );
+        });
+    },
+    [focusOwner],
+  );
   const suspendVideo = useCallback(() => {
     const state = useLiveCallStore.getState();
     if (
       state.generation !== callGeneration ||
       state.active === null ||
       state.videoScreenOwner !== focusOwner
+    )
+      return;
+    if (
+      state.media?.state === 'ACTIVE_VIDEO' &&
+      pendingVideo.current === null &&
+      canContinueCallVideo(state.active.sessionId)
     )
       return;
     const shouldRecover =
@@ -678,6 +939,7 @@ function LiveActiveVoiceCallSession() {
     if (
       current === null ||
       !screenActive ||
+      pendingEnd.current ||
       current.token === null ||
       current.appId === null ||
       isVoiceMediaConnected(current.sessionId)
@@ -686,7 +948,7 @@ function LiveActiveVoiceCallSession() {
     const isCurrent = captureScope(current);
     let cancelled = false;
     void Promise.resolve().then(async () => {
-      if (cancelled || !isCurrent()) return;
+      if (cancelled || !isCurrent() || pendingEnd.current) return;
       setConnecting(true);
       try {
         await connectVoiceMedia(current);
@@ -780,6 +1042,12 @@ function LiveActiveVoiceCallSession() {
       appIsInactive() ||
       videoSuspended
     ) {
+      if (
+        media?.state === 'ACTIVE_VIDEO' &&
+        !videoSuspended &&
+        canContinueCallVideo(activeSessionId)
+      )
+        return;
       try {
         setCallVideoEnabled(false);
       } catch {
@@ -794,17 +1062,38 @@ function LiveActiveVoiceCallSession() {
     if (!isCurrent()) return;
     if (cameraMuted) return;
     void ensureCallCameraPermission()
-      .then((granted) => {
+      .then(async (granted) => {
         if (
           cancelled ||
           !isCurrent() ||
+          pendingEnd.current ||
           useLiveCallStore.getState().cameraPaused
         )
           return;
         if (!granted)
           throw new Error('Camera permission is required for video.');
+        const backgroundReady = await startCallForegroundService(
+          call.sessionId,
+          true,
+          () => isCurrent() && !pendingEnd.current,
+        );
+        if (
+          cancelled ||
+          !isCurrent() ||
+          pendingEnd.current ||
+          useLiveCallStore.getState().cameraPaused
+        )
+          return;
         setCallVideoEnabled(true);
         setVideoReady(true);
+        if (
+          !backgroundReady &&
+          Platform.OS === 'android' &&
+          useLiveCallStore.getState().error === null
+        )
+          setError(
+            'Background video is unavailable. Keep the app open during your video call.',
+          );
       })
       .catch((cause: unknown) => {
         if (cancelled || !isCurrent()) return;
@@ -818,6 +1107,7 @@ function LiveActiveVoiceCallSession() {
             const call = useLiveCallStore.getState().active;
             if (
               call?.sessionId === activeSessionId &&
+              !pendingEnd.current &&
               !isVoiceMediaConnected(activeSessionId)
             )
               await connectVoiceMedia(call);
@@ -852,10 +1142,12 @@ function LiveActiveVoiceCallSession() {
     if (!isCurrent()) return;
     pendingEnd.current = true;
     setEnding(true);
+    setError(null);
+    audioRequest.current?.abort();
+    disconnectVoiceMedia();
     try {
       const result = await endVoiceCall(active.sessionId);
       if (!isCurrent()) return;
-      disconnectVoiceMedia();
       useLiveCallStore.getState().setEnded(result);
       haptics.success();
       router.replace({
@@ -864,7 +1156,9 @@ function LiveActiveVoiceCallSession() {
       });
     } catch (cause) {
       if (!isCurrent()) return;
-      setError(messageFor(cause));
+      setError(
+        `Could not confirm the call ended. ${messageFor(cause)} Retry ending the call.`,
+      );
       haptics.reject();
     } finally {
       if (isCurrent()) {
@@ -889,7 +1183,8 @@ function LiveActiveVoiceCallSession() {
     setError(null);
     try {
       const current = await getActiveCall(controller.signal);
-      if (!isCurrent()) return;
+      if (!isCurrent() || controller.signal.aborted || pendingEnd.current)
+        return;
       if (
         current?.sessionId !== active.sessionId ||
         current.userId !== active.userId
@@ -1077,11 +1372,160 @@ function LiveActiveVoiceCallSession() {
           0,
           Math.ceil((new Date(media.fundedUntilAt).getTime() - now) / 1_000),
         );
+  const elapsed =
+    clock === null
+      ? null
+      : formatLiveCallElapsed(
+          clock.connectedAt,
+          clock.serverNow,
+          clock.receivedAt,
+          now,
+        );
+  const callControls =
+    active === null ? undefined : (
+      <View style={styles.callControls}>
+        <View style={styles.callControlRow}>
+          <CallControlButton
+            label={muted ? 'Unmute' : 'Mute'}
+            icon={muted ? MicOff : Mic}
+            onPress={toggleMuted}
+            disabled={!peerConnected}
+            selected={muted}
+            testID="live-call-mute"
+          />
+          <CallControlButton
+            label={speaker ? 'Earpiece' : 'Speaker'}
+            icon={Volume2}
+            onPress={toggleSpeaker}
+            disabled={!peerConnected}
+            selected={speaker}
+            testID="live-call-speaker"
+          />
+          {media?.state === 'ACTIVE_VIDEO' ? (
+            <>
+              <CallControlButton
+                label={cameraMuted ? 'Camera on' : 'Camera off'}
+                icon={cameraMuted ? CameraOff : Camera}
+                onPress={toggleCamera}
+                disabled={!videoReady}
+                selected={cameraMuted}
+                testID="live-video-camera"
+              />
+              <CallControlButton
+                label="Switch camera"
+                icon={SwitchCamera}
+                onPress={() => {
+                  try {
+                    switchCallCamera();
+                    haptics.selection();
+                  } catch (cause) {
+                    setError(messageFor(cause));
+                  }
+                }}
+                disabled={!videoReady || cameraMuted}
+                testID="live-video-switch-camera"
+              />
+            </>
+          ) : null}
+        </View>
+        {(media?.state === 'ACTIVE_VOICE' ||
+          media?.state === 'CONNECTED_GRACE') &&
+        role !== 'host' ? (
+          <>
+            <Button
+              title={
+                videoBusy
+                  ? 'Requesting…'
+                  : `Request video · ₹${String(media.videoRatePerMinInr)}/min`
+              }
+              icon={Video}
+              onPress={() => void requestVideo()}
+              disabled={
+                media.state !== 'ACTIVE_VOICE' ||
+                videoBusy ||
+                !peerConnected ||
+                !videoAllowed
+              }
+              testID="live-video-request"
+            />
+            {media.state === 'CONNECTED_GRACE' ? (
+              <Text style={styles.callControlHint}>
+                Video is available after the first 10 connected seconds.
+              </Text>
+            ) : null}
+          </>
+        ) : null}
+        {media?.state === 'ACTIVE_VIDEO' ? (
+          <>
+            {Platform.OS === 'ios' ? (
+              <Button
+                title="Picture-in-picture"
+                onPress={() => {
+                  try {
+                    startCallPictureInPicture();
+                  } catch (cause) {
+                    setError(messageFor(cause));
+                  }
+                }}
+                disabled={
+                  videoBusy || !videoReady || cameraMuted || remoteUid === null
+                }
+                testID="live-video-picture-in-picture"
+              />
+            ) : null}
+            <Button
+              title={videoBusy ? 'Switching…' : 'Return to voice'}
+              onPress={() => void downgradeVideo()}
+              disabled={videoBusy}
+              testID="live-video-to-voice"
+            />
+          </>
+        ) : null}
+        <SwipeCallAction
+          label={ending ? 'Ending…' : 'Swipe to end call'}
+          destructive
+          disabled={ending}
+          onComplete={end}
+          testID="live-call-end"
+        />
+        {role !== 'host' ? (
+          <Button
+            title="Report this call"
+            variant="secondary"
+            onPress={() => {
+              router.push({
+                pathname: appRoutes.callReport.path,
+                params: { sessionId: active.sessionId },
+              });
+            }}
+            testID="live-call-report"
+          />
+        ) : null}
+      </View>
+    );
   return (
-    <ScrollScreen testID="live-active-voice-call-screen">
-      <Text accessibilityRole="header" style={styles.heading}>
-        Voice call
-      </Text>
+    <CallScreen
+      testID="live-active-voice-call-screen"
+      background={<CallAtmosphere />}
+      callTintColor={ui.color.background.app}
+      controlsUnframed
+      controlsTint="light"
+      controlsOverlayColor="rgba(255,255,255,0.85)"
+      controls={callControls}
+    >
+      <CallHeader
+        title={media?.state === 'ACTIVE_VIDEO' ? 'Video call' : 'Voice call'}
+        backLabel={active === null ? 'Go back' : 'Minimize call'}
+        onBack={() => {
+          if (active === null && router.canGoBack()) router.back();
+          else
+            router.replace(
+              role === 'host'
+                ? appRoutes.hostDashboard.path
+                : appRoutes.customerHome.path,
+            );
+        }}
+      />
       {active === null ? (
         <>
           {checking ? (
@@ -1110,29 +1554,33 @@ function LiveActiveVoiceCallSession() {
         <>
           <CallStatus
             title={active?.peerDisplayName ?? 'Connecting…'}
+            avatarUrl={active?.peerAvatarUrl}
+            compact={media?.state === 'ACTIVE_VIDEO'}
             message={
-              media?.state === 'RECONNECTING'
-                ? 'Reconnecting audio. Billing is paused during the recovery window.'
-                : peerConnected
-                  ? 'Connected'
-                  : connecting
-                    ? 'Connecting audio…'
-                    : 'Waiting for the other person to connect…'
+              ending
+                ? 'Ending call…'
+                : media?.state === 'RECONNECTING'
+                  ? 'Reconnecting audio. Billing is paused during the recovery window.'
+                  : peerConnected
+                    ? (elapsed ?? 'Connected')
+                    : connecting
+                      ? 'Connecting audio…'
+                      : 'Waiting for the other person to connect…'
             }
           />
           {fundedSeconds !== null ? (
-            <Text style={styles.body}>
+            <Text style={[styles.body, styles.callInset, styles.callMeta]}>
               Funded time remaining: {String(fundedSeconds)}s
             </Text>
           ) : null}
           {media !== null ? (
-            <Text style={styles.body}>
+            <Text style={[styles.body, styles.callInset, styles.callMeta]}>
               {media.state === 'ACTIVE_VIDEO' ? 'Video' : 'Voice'} rate: ₹
               {String(media.ratePerMinInr)}/min
             </Text>
           ) : null}
           {media?.state === 'VIDEO_SWITCH_PENDING' ? (
-            <Card style={styles.card} variant="strong">
+            <Card style={[styles.card, styles.callInset]} variant="strong">
               <Text style={styles.title}>Video request</Text>
               <Text style={styles.body}>
                 {media.videoRequestedBy === active.userId
@@ -1198,92 +1646,9 @@ function LiveActiveVoiceCallSession() {
               testID="live-call-retry-audio"
             />
           ) : null}
-          <View style={styles.row}>
-            <Button
-              title={muted ? 'Unmute' : 'Mute'}
-              icon={muted ? MicOff : Mic}
-              onPress={toggleMuted}
-              disabled={!peerConnected}
-              testID="live-call-mute"
-            />
-            <Button
-              title={speaker ? 'Earpiece' : 'Speaker'}
-              icon={Volume2}
-              onPress={toggleSpeaker}
-              disabled={!peerConnected}
-              testID="live-call-speaker"
-            />
-          </View>
-          {media?.state === 'ACTIVE_VOICE' && role !== 'host' ? (
-            <Button
-              title={
-                videoBusy
-                  ? 'Requesting…'
-                  : `Request video · ₹${String(media.videoRatePerMinInr)}/min`
-              }
-              icon={Video}
-              onPress={() => void requestVideo()}
-              disabled={videoBusy || !peerConnected || !videoAllowed}
-              testID="live-video-request"
-            />
-          ) : null}
-          {media?.state === 'ACTIVE_VIDEO' ? (
-            <>
-              <View style={styles.row}>
-                <Button
-                  title={cameraMuted ? 'Camera on' : 'Camera off'}
-                  icon={cameraMuted ? CameraOff : Camera}
-                  onPress={toggleCamera}
-                  disabled={!videoReady}
-                  testID="live-video-camera"
-                />
-                <Button
-                  title="Switch camera"
-                  icon={SwitchCamera}
-                  onPress={() => {
-                    try {
-                      switchCallCamera();
-                      haptics.selection();
-                    } catch (cause) {
-                      setError(messageFor(cause));
-                    }
-                  }}
-                  disabled={!videoReady || cameraMuted}
-                  testID="live-video-switch-camera"
-                />
-              </View>
-              <Button
-                title={videoBusy ? 'Switching…' : 'Return to voice'}
-                onPress={() => void downgradeVideo()}
-                disabled={videoBusy}
-                testID="live-video-to-voice"
-              />
-            </>
-          ) : null}
-          <Button
-            title={ending ? 'Ending…' : 'End call'}
-            icon={PhoneOff}
-            variant="destructive"
-            disabled={active === null || ending}
-            onPress={() => void end()}
-            testID="live-call-end"
-          />
-          {role !== 'host' ? (
-            <Button
-              title="Report this call"
-              variant="secondary"
-              onPress={() => {
-                router.push({
-                  pathname: appRoutes.callReport.path,
-                  params: { sessionId: active.sessionId },
-                });
-              }}
-              testID="live-call-report"
-            />
-          ) : null}
         </>
       )}
-    </ScrollScreen>
+    </CallScreen>
   );
 }
 
@@ -1428,6 +1793,123 @@ export function LiveCallSummaryScreen() {
 }
 
 const styles = StyleSheet.create({
+  callAtmosphere: { ...StyleSheet.absoluteFill },
+  callHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 20,
+    marginTop: 12,
+  },
+  callBack: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: ui.color.background.elevated,
+  },
+  callHeaderTitle: {
+    color: ui.color.text.inverse,
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  callControls: { gap: 10 },
+  callControlHint: {
+    color: ui.color.text.inverse,
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  callInset: { marginHorizontal: 20 },
+  callOnDark: { color: ui.color.text.inverse, marginTop: 16 },
+  callMeta: {
+    alignSelf: 'flex-start',
+    backgroundColor: ui.color.text.inverse,
+    borderRadius: 18,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    overflow: 'hidden',
+  },
+  callControlRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    justifyContent: 'center',
+  },
+  callAvatarRing: {
+    alignItems: 'center',
+    backgroundColor: ui.color.background.elevated,
+    borderColor: ui.color.text.inverse,
+    borderRadius: 76,
+    borderWidth: 1,
+    height: 144,
+    justifyContent: 'center',
+    width: 144,
+  },
+  callAvatarPulse: {
+    position: 'absolute',
+    width: 164,
+    height: 164,
+    borderRadius: 82,
+    borderWidth: 2,
+    borderColor: ui.color.text.inverse,
+  },
+  callAvatarHalo: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 164,
+    height: 164,
+    borderRadius: 82,
+    borderWidth: 1,
+    borderColor: ui.color.background.elevated,
+  },
+  callEyebrow: {
+    color: ui.color.text.inverse,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 2,
+    marginTop: 24,
+  },
+  callHero: {
+    alignItems: 'center',
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 36,
+  },
+  callHeroCompact: { flexGrow: 0, paddingVertical: 8 },
+  callHeroMessage: {
+    color: ui.color.text.inverse,
+    fontSize: 16,
+    lineHeight: 24,
+    flexShrink: 1,
+    textAlign: 'center',
+  },
+  callStatusPill: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 24,
+    backgroundColor: ui.color.brand.primaryPressed,
+  },
+  callStatusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: ui.color.text.inverse,
+  },
+  callHeroTitle: {
+    color: ui.color.text.inverse,
+    fontSize: 26,
+    fontWeight: '700',
+    marginTop: 8,
+    textAlign: 'center',
+  },
+  callHeroTitleCompact: { marginTop: 0 },
   body: {
     color: ui.color.text.secondary,
     fontSize: 16,

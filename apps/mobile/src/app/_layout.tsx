@@ -30,6 +30,7 @@ import { useCustomerNotificationRoutingBoundary } from '@/features/customer/cust
 import { runAfterInitialRender } from '@/utils/defer';
 import { AppGlassBackground } from '@/components/layout/AppGlassBackground';
 import { useVoiceCallSignaling } from '@/features/calls/voice-call.signaling';
+import { OngoingCallBanner } from '@/features/calls/OngoingCallBanner';
 import { watchNotificationTokenChanges } from '@/samvad/device';
 import { useAuthStore } from '@/store/auth.store';
 import { subscribeSamvadSessionInvalidation } from '@/features/auth/samvad-session.storage';
@@ -157,6 +158,7 @@ export default function RootLayout() {
                     }}
                   />
                 </PlatformPolicyBoundary>
+                <OngoingCallBanner route={routeKey} />
               </View>
             </MobileQueryProvider>
           </View>

@@ -9,6 +9,7 @@ import {
   getFloatingTabBarStyle,
 } from '@/components/ui/FloatingTabBar';
 import { ui } from '@/components/ui/theme';
+import { AnimatedTabIcon } from '@/components/ui/motion';
 
 type TabIconProps = {
   color: ColorValue;
@@ -160,7 +161,9 @@ export default function HostLayout() {
         name="dashboard"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <DashboardTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <DashboardTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Dashboard" />
@@ -172,7 +175,9 @@ export default function HostLayout() {
         name="recent"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <RecentTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <RecentTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Recent" />
@@ -184,7 +189,9 @@ export default function HostLayout() {
         name="profile"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <ProfileTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <ProfileTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Profile" />

@@ -66,23 +66,24 @@ export const getNativeNotificationToken = async () => {
   }
 };
 
-export const getSamvadDeviceContext =
-  async (): Promise<SamvadDeviceContext> => {
-    const platform = ['android', 'ios', 'web'].includes(Platform.OS)
-      ? (Platform.OS as 'android' | 'ios' | 'web')
-      : 'unknown';
-    const [deviceFingerprint, fcmToken] = await Promise.all([
-      getDeviceFingerprint(),
-      getNativeNotificationToken(),
-    ]);
+export const getSamvadDeviceContext = async (
+  includeNotificationToken = true,
+): Promise<SamvadDeviceContext> => {
+  const platform = ['android', 'ios', 'web'].includes(Platform.OS)
+    ? (Platform.OS as 'android' | 'ios' | 'web')
+    : 'unknown';
+  const [deviceFingerprint, fcmToken] = await Promise.all([
+    getDeviceFingerprint(),
+    includeNotificationToken ? getNativeNotificationToken() : null,
+  ]);
 
-    return {
-      deviceFingerprint,
-      deviceName: `${Constants.expoConfig?.name ?? 'Connecto'} on ${Platform.OS}`,
-      ...(fcmToken === null ? {} : { fcmToken }),
-      platform,
-    };
+  return {
+    deviceFingerprint,
+    deviceName: `${Constants.expoConfig?.name ?? 'Connecto'} on ${Platform.OS}`,
+    ...(fcmToken === null ? {} : { fcmToken }),
+    platform,
   };
+};
 
 export const watchNotificationTokenChanges = () => {
   if (Platform.OS !== 'android' && Platform.OS !== 'ios')

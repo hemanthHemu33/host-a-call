@@ -14,12 +14,14 @@ import { GlassSurface } from '@/components/ui/surfaces';
 import { useResponsiveLayout } from './responsive';
 
 type CallScreenProps = {
+  background?: ReactNode;
   callTintColor?: string;
   children: ReactNode;
   controlsBorderColor?: string;
   controlsOverlayColor?: string;
   controlsTint?: 'dark' | 'light';
   controls?: ReactNode;
+  controlsUnframed?: boolean;
   edges?: Edge[];
   hideControls?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -27,9 +29,11 @@ type CallScreenProps = {
 };
 
 export function CallScreen({
+  background,
   callTintColor = 'rgba(36,17,27,0.76)',
   children,
   controls,
+  controlsUnframed = false,
   controlsBorderColor = 'rgba(255,255,255,0.76)',
   controlsOverlayColor = 'rgba(31,20,32,0.84)',
   controlsTint = 'dark',
@@ -51,6 +55,11 @@ export function CallScreen({
         pointerEvents="none"
         style={[styles.callTint, { backgroundColor: callTintColor }]}
       />
+      {background === undefined ? null : (
+        <View pointerEvents="none" style={styles.callTint}>
+          {background}
+        </View>
+      )}
       <View style={[styles.stage, isLandscape ? styles.stageLandscape : null]}>
         {scrollableContent ? (
           <ScrollView
@@ -65,7 +74,17 @@ export function CallScreen({
         ) : (
           <View style={styles.content}>{children}</View>
         )}
-        {controls === undefined || hideControls ? null : (
+        {controls === undefined || hideControls ? null : controlsUnframed ? (
+          <View
+            style={[
+              styles.controls,
+              styles.controlsUnframed,
+              isLandscape ? styles.controlsLandscape : null,
+            ]}
+          >
+            {controls}
+          </View>
+        ) : (
           <GlassSurface
             blurIntensity={28}
             borderColor={controlsBorderColor}
@@ -103,6 +122,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     marginLeft: spacing[4],
   },
+  controlsUnframed: { padding: 0 },
   safeArea: {
     backgroundColor: 'transparent',
     flex: 1,

@@ -1253,6 +1253,22 @@ export const getSamvadHostCallHistoryDetail = async (
     );
 };
 
+export const requestSamvadCallFromHistory = async (
+  accessToken: string,
+  sessionId: string,
+  signal?: AbortSignal,
+) => {
+  samvadHostCallHistoryItemSchema.shape.sessionId.max(100).parse(sessionId);
+  return z.object({ success: z.literal(true) }).parse(
+    await request<unknown>({
+      accessToken,
+      method: 'POST',
+      path: `calls/history/${encodeURIComponent(sessionId)}/request-call`,
+      signal,
+    }),
+  );
+};
+
 export const getSamvadDiscoveryFilterPage = async (
   accessToken: string,
   after?: string,

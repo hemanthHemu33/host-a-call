@@ -249,7 +249,7 @@ const samvadRegistrationResult = (response: SamvadAuthResponse) => {
 export const createSamvadCustomerAuthAdapter = (
   reserveOtp = requestSamvadPhoneOtp,
   sendOtp = requestFirebasePhoneOtp,
-  getDeviceContext = getSamvadDeviceContext,
+  getDeviceContext = () => getSamvadDeviceContext(false),
   verifyIdentity = verifyFirebasePhoneIdentity,
   resolveInvitation = resolveSamvadReferralInvitation,
 ): CustomerAuthAdapter => {
@@ -310,9 +310,10 @@ export const createSamvadCustomerAuthAdapter = (
       const version = requestVersion;
       const exchangeAttempt = ++verificationAttempt;
       assertCurrent(version, signal, exchangeAttempt);
-      const idToken = await confirmFirebasePhoneOtp(code, signal);
-      assertCurrent(version, signal, exchangeAttempt);
-      const device = await getDeviceContext();
+      const [idToken, device] = await Promise.all([
+        confirmFirebasePhoneOtp(code, signal),
+        getDeviceContext(),
+      ]);
       assertCurrent(version, signal, exchangeAttempt);
       const response = await verifyIdentity(
         {

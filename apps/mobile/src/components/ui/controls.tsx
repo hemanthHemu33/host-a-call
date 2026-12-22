@@ -5,6 +5,13 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useEffect, useState } from 'react';
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
 import {
   useTriggerHaptic,
@@ -92,6 +99,22 @@ export function Button({
   const triggerHaptic = useTriggerHaptic();
   const isDisabled = disabled || loading;
   const variantStyle = buttonVariantStyles[variant];
+  const [isPressed, setIsPressed] = useState(false);
+  const pressScale = useSharedValue(1);
+
+  useEffect(() => {
+    pressScale.value = isReducedMotion
+      ? 1
+      : withTiming(isPressed && !isDisabled ? 0.96 : 1, {
+          duration: isPressed && !isDisabled ? 100 : 180,
+        });
+    return () => {
+      cancelAnimation(pressScale);
+    };
+  }, [isDisabled, isPressed, isReducedMotion, pressScale]);
+  const pressStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pressScale.value }],
+  }));
 
   return (
     <Pressable
@@ -101,6 +124,12 @@ export function Button({
       accessibilityState={{ busy: loading, disabled: isDisabled }}
       disabled={isDisabled}
       hitSlop={ui.hitSlop}
+      onPressIn={() => {
+        setIsPressed(true);
+      }}
+      onPressOut={() => {
+        setIsPressed(false);
+      }}
       onPress={(event) => {
         triggerHaptic(
           variant === 'destructive' ? 'medium' : 'light',
@@ -114,7 +143,7 @@ export function Button({
         iconOnly ? styles.buttonIconOnly : null,
         variantStyle.container,
         variant === 'ghost' ? null : styles.buttonShadow,
-        pressed && !isReducedMotion ? styles.pressed : null,
+        pressed && !isReducedMotion ? styles.buttonPressed : null,
         isDisabled ? styles.disabled : null,
         style,
       ]}
@@ -139,7 +168,7 @@ export function Button({
           />
         </View>
       ) : null}
-      <View style={styles.buttonContent}>
+      <Animated.View style={[styles.buttonContent, pressStyle]}>
         {Icon !== undefined ? (
           <Icon
             color={variantStyle.text}
@@ -163,7 +192,7 @@ export function Button({
             {title}
           </Text>
         )}
-      </View>
+      </Animated.View>
     </Pressable>
   );
 }
@@ -329,6 +358,9 @@ const styles = StyleSheet.create({
   },
   buttonShadow: {
     ...ui.shadow.button,
+  },
+  buttonPressed: {
+    opacity: ui.opacity.pressed,
   },
   callControl: {
     alignItems: 'center',

@@ -13,7 +13,7 @@ import {
 import { Alert, Pressable, Text, View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { api, haptics, params, router } = vi.hoisted(() => ({
+const { api, haptics, params, router, safety } = vi.hoisted(() => ({
   api: {
     history: vi.fn(),
     detail: vi.fn(),
@@ -23,6 +23,7 @@ const { api, haptics, params, router } = vi.hoisted(() => ({
   haptics: { selection: vi.fn(), success: vi.fn(), reject: vi.fn() },
   params: { callId: 'call-1' },
   router: { back: vi.fn(), push: vi.fn() },
+  safety: { blocked: false },
 }));
 const focusEffect = vi.hoisted(() => vi.fn<(callback: () => void) => void>());
 
@@ -102,7 +103,7 @@ vi.mock('@/components/ui/controls', () => ({
 }));
 vi.mock('@/features/safety/safety.hooks', () => ({
   useBlockedUserStatusQuery: () => ({
-    data: { blocked: false },
+    data: { blocked: safety.blocked },
     isPending: false,
     isError: false,
   }),
@@ -197,6 +198,7 @@ describe('caller Recents screens', () => {
     });
     vi.clearAllMocks();
     resetAuthStore();
+    safety.blocked = false;
     useAuthStore.setState({ sessionId: 'caller-A', role: 'customer' });
     params.callId = 'call-1';
     api.history
@@ -306,11 +308,24 @@ describe('caller Recents screens', () => {
       expect.any(AbortSignal),
     );
     expect(screen.getByText('2m 0s')).toBeTruthy();
+    void fireEvent.press(screen.getByTestId('caller-call-again'));
+    expect(router.push).toHaveBeenCalledWith({
+      pathname: '/call/outgoing',
+      params: { discoveryHostId: 'host-1', discoveryAutoConnect: 'true' },
+    });
     void fireEvent.press(screen.getByTestId('caller-call-report'));
     expect(router.push).toHaveBeenCalledWith({
       pathname: '/call/report',
       params: { sessionId: 'call-1' },
     });
+  });
+
+  it('does not allow calling a blocked host', async () => {
+    safety.blocked = true;
+    api.detail.mockResolvedValue(call);
+    await renderWithQueryClient(<CallerCallDetailScreen />);
+    await screen.findByText('Asha');
+    expect(screen.getByTestId('caller-call-again').props.disabled).toBe(true);
   });
 
   it('pages back to newer Connections after older pages leave the retained window', async () => {

@@ -23,6 +23,15 @@ const reservation = {
 };
 
 describe('OTP API rate limits and deadlines', () => {
+  it('does not shorten an explicit server retry period when Firebase is throttled', () => {
+    expect(
+      getOtpRetryAfterSeconds({
+        code: 'auth/too-many-requests',
+        status: 429,
+        retryAfterSeconds: 180,
+      }),
+    ).toBe(180);
+  });
   it.each([
     [
       'OTP_PROOF_EXPIRED',

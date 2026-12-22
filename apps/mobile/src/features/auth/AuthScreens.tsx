@@ -30,7 +30,7 @@ import { Button } from '@/components/ui/controls';
 import { Banner, InlineError } from '@/components/ui/feedback';
 import { OTPInput, TextField } from '@/components/ui/fields';
 import { BackHeader } from '@/components/ui/navigation';
-import { Card, ErrorState, GlassSurface } from '@/components/ui/surfaces';
+import { Card, GlassSurface } from '@/components/ui/surfaces';
 import { ui } from '@/components/ui/theme';
 import { mobileRuntimeConfig } from '@/config/runtime';
 import {
@@ -58,6 +58,7 @@ import {
 import { useAuthFlowStore } from './auth-flow.store';
 import {
   getNextInvalidAttemptCount,
+  isFirebaseOtpThrottle,
   getOtpErrorMessage,
   getOtpRetryAfterSeconds,
   getOtpResendRemainingSeconds,
@@ -450,9 +451,9 @@ const AuthScaffold = ({
 export function BootstrapScreen() {
   const router = useRouter();
   const activeBootstrap = useRef<AbortController | null>(null);
-  const [state, setState] = useState<
-    { kind: 'error'; message: string } | { kind: 'loading' } | { kind: 'ready' }
-  >({ kind: 'loading' });
+  const [state, setState] = useState<{ kind: 'loading' } | { kind: 'ready' }>({
+    kind: 'loading',
+  });
 
   const performBootstrap = useCallback(() => {
     activeBootstrap.current?.abort();
@@ -483,17 +484,11 @@ export function BootstrapScreen() {
         setState({ kind: 'ready' });
         router.replace(route);
       })
-      .catch((error: unknown) => {
+      .catch(() => {
         if (controller.signal.aborted) return;
-        const normalized = normalizeApiError(error);
-        setState({ kind: 'error', message: normalized.message });
+        router.replace('/(auth)/login');
       });
   }, [router]);
-
-  const runBootstrap = () => {
-    setState({ kind: 'loading' });
-    performBootstrap();
-  };
 
   useFocusEffect(
     useCallback(() => {
@@ -511,13 +506,6 @@ export function BootstrapScreen() {
         <Text style={styles.bootstrapMessage}>
           Restoring your session and checking entry requirements.
         </Text>
-      ) : null}
-      {state.kind === 'error' ? (
-        <ErrorState
-          message={state.message}
-          onRetry={runBootstrap}
-          title="We could not start the app"
-        />
       ) : null}
     </Screen>
   );
@@ -701,7 +689,7 @@ export function LoginScreen() {
   const [usingPhoneHint, setUsingPhoneHint] = useState(false);
   const phoneHintLoading = usingPhoneHint && submitting;
   const [sendRetry, setSendRetry] = useState<{
-    phoneNumber: string;
+    phoneNumber: string | null;
     untilMs: number;
   } | null>(null);
   const haptics = useHaptics();
@@ -717,8 +705,9 @@ export function LoginScreen() {
   const isPhoneReady = phoneError === null;
   const sendBlocked =
     sendRetry !== null &&
-    sendRetry.phoneNumber ===
-      buildPhoneNumberFromDraft(country, normalizedNationalNumber) &&
+    (sendRetry.phoneNumber === null ||
+      sendRetry.phoneNumber ===
+        buildPhoneNumberFromDraft(country, normalizedNationalNumber)) &&
     readCurrentTimeMs() < sendRetry.untilMs;
   const heroHeight = keyboardVisible ? 108 : 168;
 
@@ -782,11 +771,17 @@ export function LoginScreen() {
     const phoneNumber = buildPhoneNumberFromDraft(country, normalizedOverride);
     if (!legalReady) {
       if (legal.isError) void legal.refetch();
+      else if (!legal.isFetching)
+        setError(
+          'Terms and Privacy Policy could not be loaded. Check your connection and try again.',
+        );
       return;
     }
     if (submitting && existingAttempt === undefined) return;
     if (
-      sendRetry?.phoneNumber === phoneNumber &&
+      sendRetry !== null &&
+      (sendRetry.phoneNumber === null ||
+        sendRetry.phoneNumber === phoneNumber) &&
       readCurrentTimeMs() < sendRetry.untilMs
     ) {
       setError(
@@ -832,7 +827,7 @@ export function LoginScreen() {
       const retryAfterSeconds = getOtpRetryAfterSeconds(error);
       if (retryAfterSeconds !== null)
         setSendRetry({
-          phoneNumber,
+          phoneNumber: isFirebaseOtpThrottle(error) ? null : phoneNumber,
           untilMs: readCurrentTimeMs() + retryAfterSeconds * 1000,
         });
       setError(getOtpErrorMessage(error, 'send'));

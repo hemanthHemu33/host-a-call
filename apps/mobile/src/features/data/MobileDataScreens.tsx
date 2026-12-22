@@ -105,9 +105,12 @@ import { getSafetyReports } from '@/features/safety/safety.api';
 import {
   getLiveHostDashboard,
   getLiveHostLeaderboard,
-  setLiveHostPresence,
   type HostLeaderboardItem,
 } from '@/features/calls/voice-call.api';
+import {
+  subscribeHostAvailability,
+  updateHostAvailability,
+} from '@/features/calls/host-availability';
 import { useLiveCallStore } from '@/features/calls/voice-call.state';
 import { useHaptics } from '@/motion/MotionProvider';
 import { requestHostWithdrawal } from '@/features/finance/host-finance.api';
@@ -1081,7 +1084,11 @@ export function HostDashboardScreen() {
     refetchInterval: 5 * 60_000,
   });
   const updateAvailability = useMutation({
-    mutationFn: setLiveHostPresence,
+    mutationFn: (online: boolean) => {
+      if (sessionId === null)
+        throw new Error('Sign in to update availability.');
+      return updateHostAvailability(sessionId, online);
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ['live-host-dashboard', sessionId],
@@ -1092,6 +1099,16 @@ export function HostDashboardScreen() {
       haptics.reject();
     },
   });
+  useEffect(
+    () =>
+      subscribeHostAvailability((accountId) => {
+        if (accountId === sessionId)
+          void queryClient.invalidateQueries({
+            queryKey: ['live-host-dashboard', sessionId],
+          });
+      }),
+    [queryClient, sessionId],
+  );
 
   return (
     <ScrollScreen

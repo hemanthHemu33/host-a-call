@@ -10,6 +10,7 @@ import {
 } from '@testing-library/react-native';
 import {
   AppState,
+  Platform,
   Pressable,
   Text,
   View,
@@ -17,26 +18,65 @@ import {
 } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { api, auth, focus, haptics, media, router } = vi.hoisted(() => ({
-  focus: { active: true, listeners: new Set<(active: boolean) => void>() },
-  router: { replace: vi.fn(), push: vi.fn() },
-  api: {
-    active: vi.fn(),
-    end: vi.fn(),
-    state: vi.fn(),
-    request: vi.fn(),
-    respond: vi.fn(),
-    downgrade: vi.fn(),
-    receipt: vi.fn(),
-  },
-  auth: { role: 'customer', sessionId: 'qa-account-session' },
-  haptics: { selection: vi.fn(), success: vi.fn(), reject: vi.fn() },
-  media: {
-    video: vi.fn(),
-    connect: vi.fn(),
-    disconnect: vi.fn(),
-    permission: vi.fn(() => Promise.resolve(true)),
-  },
+const { api, auth, focus, haptics, media, router, ringing, outgoing } =
+  vi.hoisted(() => ({
+    focus: { active: true, listeners: new Set<(active: boolean) => void>() },
+    router: { replace: vi.fn(), push: vi.fn() },
+    api: {
+      active: vi.fn(),
+      initiate: vi.fn(),
+      accept: vi.fn(),
+      end: vi.fn(),
+      state: vi.fn(),
+      request: vi.fn(),
+      respond: vi.fn(),
+      downgrade: vi.fn(),
+      receipt: vi.fn(),
+      rejectCall: vi.fn(),
+    },
+    auth: { role: 'customer', sessionId: 'qa-account-session' },
+    haptics: {
+      selection: vi.fn(),
+      success: vi.fn(),
+      reject: vi.fn(),
+      warning: vi.fn(),
+      callAccepted: vi.fn(),
+      lowBalance: vi.fn(),
+    },
+    ringing: vi.fn(),
+    outgoing: {
+      route: {},
+      discovery: {
+        data: undefined as
+          | undefined
+          | {
+              host: {
+                id: string;
+                displayName: string;
+                availability: string;
+                voiceRate: { amountPaise: number };
+                profileImageUri: string;
+              };
+              wallet: { balance: { amountPaise: number } };
+            },
+        isPending: false,
+        isError: false,
+        refetch: vi.fn(),
+      },
+    },
+    media: {
+      video: vi.fn(),
+      pictureInPicture: vi.fn(),
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      permission: vi.fn(() => Promise.resolve(true)),
+    },
+  }));
+
+const backgroundVideo = vi.hoisted(() => ({ available: false }));
+vi.mock('./call-foreground-service', () => ({
+  canContinueCallVideo: () => backgroundVideo.available,
+  startCallForegroundService: () => Promise.resolve(backgroundVideo.available),
 }));
 
 vi.mock('@/config/runtime', async (original) => {
@@ -73,6 +113,7 @@ beforeEach(() => {
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => ({
     sessionId: '9c7e3f01-7b37-41a7-b290-6cbb5d7d4755',
+    ...outgoing.route,
   }),
   useRouter: () => router,
   useFocusEffect: (effect: () => undefined | (() => void)) => {
@@ -98,6 +139,7 @@ vi.mock('expo-router', () => ({
   },
 }));
 vi.mock('lucide-react-native', () => ({
+  ArrowLeft: View,
   Camera: View,
   CameraOff: View,
   Mic: View,
@@ -109,9 +151,40 @@ vi.mock('lucide-react-native', () => ({
   Volume2: View,
 }));
 vi.mock('react-native-agora', () => ({ RtcSurfaceView: View }));
-vi.mock('@/components/layout', () => ({ ScrollScreen: View }));
+vi.mock('@/components/layout', () => ({
+  ScrollScreen: View,
+  CallScreen: ({
+    children,
+    controls,
+    testID,
+  }: {
+    children: React.ReactNode;
+    controls?: React.ReactNode;
+    testID?: string;
+  }) => (
+    <View testID={testID}>
+      {children}
+      {controls}
+    </View>
+  ),
+}));
 vi.mock('@/components/ui/navigation', () => ({ BackHeader: View }));
 vi.mock('@/components/ui/controls', () => ({
+  CallControlButton: ({
+    label,
+    onPress,
+    testID,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    testID?: string;
+    disabled?: boolean;
+  }) => (
+    <Pressable onPress={onPress} testID={testID} disabled={disabled}>
+      <Text>{label}</Text>
+    </Pressable>
+  ),
   Button: ({
     onPress,
     title,
@@ -129,16 +202,34 @@ vi.mock('@/components/ui/controls', () => ({
   ),
 }));
 vi.mock('@/components/ui/surfaces', () => ({
+  Avatar: View,
   Card: View,
   EmptyState: View,
   ErrorState: View,
   Skeleton: View,
 }));
 vi.mock('@/features/discovery/discovery.hooks', () => ({
-  useDiscoveryCallTargetQuery: vi.fn(),
+  useDiscoveryCallTargetQuery: vi.fn(() => outgoing.discovery),
 }));
 vi.mock('@/features/post-call/LiveFeedbackCard', () => ({
   LiveFeedbackCard: View,
+}));
+vi.mock('./SwipeCallAction', () => ({
+  SwipeCallAction: ({
+    label,
+    onComplete,
+    testID,
+    disabled,
+  }: {
+    label: string;
+    onComplete: () => void;
+    testID: string;
+    disabled?: boolean;
+  }) => (
+    <Pressable onPress={onComplete} testID={testID} disabled={disabled}>
+      <Text>{label}</Text>
+    </Pressable>
+  ),
 }));
 vi.mock('@/motion/MotionProvider', () => ({
   useHaptics: () => haptics,
@@ -152,19 +243,25 @@ vi.mock('@/store/auth.store', () => ({
 }));
 vi.mock('./voice-call.api', () => ({
   getActiveCall: api.active,
+  initiateVoiceCall: api.initiate,
+  acceptVoiceCall: api.accept,
   endVoiceCall: api.end,
   getVoiceMediaState: api.state,
   requestCallVideo: api.request,
   respondCallVideo: api.respond,
   returnCallToVoice: api.downgrade,
   getVoiceCallReceipt: api.receipt,
+  rejectVoiceCall: api.rejectCall,
 }));
+vi.mock('./call-ringing', () => ({ useCallRinging: ringing }));
 vi.mock('./voice-call.media', () => ({
   connectVoiceMedia: media.connect,
   disconnectVoiceMedia: media.disconnect,
   isVoiceMediaConnected: () => true,
+  startCallPictureInPicture: media.pictureInPicture,
   setCallVideoEnabled: media.video,
   ensureCallCameraPermission: media.permission,
+  ensureVoiceMicrophonePermission: vi.fn().mockResolvedValue(true),
   setCallCameraMuted: vi.fn((cameraPaused: boolean) => {
     useLiveCallStore.getState().setVideoControls({ cameraPaused });
   }),
@@ -179,6 +276,8 @@ vi.mock('./voice-call.media', () => ({
 import {
   LiveActiveVoiceCallScreen,
   LiveCallSummaryScreen,
+  LiveHostIncomingCallScreen,
+  LiveOutgoingCallScreen,
 } from './LiveVoiceScreens';
 import { useLiveCallStore } from './voice-call.state';
 import type { ActiveCall, CallEnd, CallMediaState } from './voice-call.api';
@@ -361,7 +460,111 @@ const replaceContext = async (
   return useLiveCallStore.getState().active;
 };
 
+describe('incoming call controls', () => {
+  it('moves to the active screen with accepted credentials without a second lookup', async () => {
+    auth.role = 'host';
+    api.active.mockClear();
+    api.accept.mockReset().mockResolvedValue({
+      sessionId,
+      state: 'CONNECTING',
+      appId: 'app',
+      channelName: 'channel',
+      hostToken: 'token',
+    });
+    useLiveCallStore.getState().setActive({
+      ...call('host'),
+      state: 'RINGING',
+      token: null,
+      appId: null,
+      requestedAt: new Date().toISOString(),
+    });
+    const view = await render(<LiveHostIncomingCallScreen />);
+    try {
+      void fireEvent.press(screen.getByTestId('live-host-answer'));
+      await waitFor(() => {
+        expect(useLiveCallStore.getState().active?.state).toBe('CONNECTING');
+      });
+      expect(useLiveCallStore.getState().active?.token).toBe('token');
+      expect(api.active).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+      useLiveCallStore.getState().reset();
+      auth.role = 'customer';
+    }
+  });
+
+  it('shows answer and decline while ringing and stops ringing after decline', async () => {
+    auth.role = 'host';
+    ringing.mockClear();
+    api.rejectCall.mockReset().mockResolvedValue(undefined);
+    useLiveCallStore.getState().setActive({
+      ...call('host'),
+      state: 'RINGING',
+      requestedAt: new Date().toISOString(),
+    });
+    const view = await render(<LiveHostIncomingCallScreen />);
+    try {
+      expect(screen.getByTestId('live-host-answer')).toBeTruthy();
+      expect(screen.getByTestId('live-host-decline')).toBeTruthy();
+      expect(ringing).toHaveBeenCalledWith(true, 'incoming');
+      void fireEvent.press(screen.getByTestId('live-host-decline'));
+      await waitFor(() => {
+        expect(api.rejectCall).toHaveBeenCalledOnce();
+      });
+      await waitFor(() => {
+        expect(ringing).toHaveBeenCalledWith(false, 'incoming');
+      });
+    } finally {
+      await view.unmount();
+      useLiveCallStore.getState().reset();
+      auth.role = 'customer';
+    }
+  });
+});
+
+describe('outgoing call controls', () => {
+  it('shows cancel and enables ringback for a ringing call', async () => {
+    auth.role = 'customer';
+    ringing.mockClear();
+    useLiveCallStore.getState().setActive({
+      ...call('caller'),
+      state: 'RINGING',
+      requestedAt: new Date().toISOString(),
+    });
+    const view = await render(<LiveOutgoingCallScreen />);
+    try {
+      expect(screen.getByTestId('live-call-cancel')).toBeTruthy();
+      expect(ringing).toHaveBeenCalledWith(true, 'outgoing');
+    } finally {
+      await view.unmount();
+      useLiveCallStore.getState().reset();
+    }
+  });
+});
+
 describe('live video consent controls', () => {
+  it('starts picture-in-picture from the iOS video call controls', async () => {
+    const previous = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    const video = { ...base, state: 'ACTIVE_VIDEO' as const, revision: 2 };
+    useLiveCallStore.getState().setMedia(video);
+    useLiveCallStore.getState().setRemoteUid(42);
+    api.state.mockResolvedValue(video);
+    const view = await render(<LiveActiveVoiceCallScreen />);
+    try {
+      await waitFor(() => {
+        expect(
+          screen.getByTestId('live-video-picture-in-picture').props.disabled,
+        ).toBe(false);
+      });
+      void fireEvent.press(screen.getByTestId('live-video-picture-in-picture'));
+      expect(media.pictureInPicture).toHaveBeenCalledOnce();
+    } finally {
+      await view.unmount();
+      if (previous) Object.defineProperty(Platform, 'OS', previous);
+    }
+  });
+
   it('does not apply an older camera permission result after Camera off is chosen', async () => {
     const video = { ...base, state: 'ACTIVE_VIDEO' as const, revision: 2 };
     const pending = deferred<boolean>();
@@ -822,19 +1025,130 @@ describe('live video consent controls', () => {
     }
   });
 
+  it('shows elapsed call time from the server connection timestamp', async () => {
+    const timed = {
+      ...base,
+      connectedAt: '2026-11-18T11:58:55.000Z',
+    };
+    useLiveCallStore.getState().setMedia(timed);
+    api.state.mockResolvedValue(timed);
+    const view = await render(<LiveActiveVoiceCallScreen />);
+    try {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(screen.getByText('01:05')).toBeTruthy();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('shows the created ringing call without waiting for the follow-up read', async () => {
+    const followUp = deferred<ActiveCall>();
+    outgoing.route = { discoveryHostId: 'host', discoveryAutoConnect: 'true' };
+    outgoing.discovery.data = {
+      host: {
+        id: 'host',
+        displayName: 'Host',
+        availability: 'online',
+        voiceRate: { amountPaise: 500 },
+        profileImageUri: 'asset://connecto/customer-avatar/female/01',
+      },
+      wallet: { balance: { amountPaise: 1000 } },
+    };
+    useLiveCallStore.getState().reset();
+    api.initiate.mockResolvedValueOnce({
+      sessionId,
+      agoraChannelName: 'channel',
+      ringDurationSeconds: 25,
+      state: 'RINGING',
+    });
+    api.active.mockReturnValueOnce(followUp.promise);
+    const view = await render(<LiveOutgoingCallScreen />);
+    try {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.initiate).toHaveBeenCalledWith('host');
+      expect(useLiveCallStore.getState().active).toMatchObject({
+        sessionId,
+        state: 'RINGING',
+        peerDisplayName: 'Host',
+      });
+      expect(
+        screen.getByText('Ringing. The host has up to 30 seconds to answer.'),
+      ).toBeTruthy();
+    } finally {
+      await view.unmount();
+      outgoing.route = {};
+      outgoing.discovery.data = undefined;
+    }
+  });
+
+  it('explains why video is unavailable during the connection grace period', async () => {
+    const grace = { ...base, state: 'CONNECTED_GRACE' as const };
+    useLiveCallStore.getState().setMedia(grace);
+    api.state.mockResolvedValue(grace);
+    const view = await render(<LiveActiveVoiceCallScreen />);
+    try {
+      expect(
+        screen.getByText(
+          'Video is available after the first 10 connected seconds.',
+        ),
+      ).toBeTruthy();
+      expect(screen.getByTestId('live-video-request').props.disabled).toBe(
+        true,
+      );
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it('allows another hang-up attempt after a current request fails', async () => {
     api.end.mockRejectedValueOnce(new Error('Synthetic hang-up failed'));
     const view = await render(<LiveActiveVoiceCallScreen />);
     try {
-      void fireEvent.press(screen.getByTestId('live-call-end'));
-      expect(await screen.findByText('Synthetic hang-up failed')).toBeTruthy();
+      await act(async () => {
+        void fireEvent.press(screen.getByTestId('live-call-end'));
+        await Promise.resolve();
+      });
+      expect(
+        await screen.findByText(
+          'Could not confirm the call ended. Synthetic hang-up failed Retry ending the call.',
+        ),
+      ).toBeTruthy();
       expect(haptics.reject).toHaveBeenCalledOnce();
-      expect(media.disconnect).not.toHaveBeenCalled();
+      expect(media.disconnect).toHaveBeenCalledOnce();
       void fireEvent.press(screen.getByTestId('live-call-end'));
       await waitFor(() => {
         expect(useLiveCallStore.getState().ended).toEqual(ended);
       });
       expect(api.end).toHaveBeenCalledTimes(2);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('stops local media and shows ending while the hang-up request is still pending', async () => {
+    const pending = deferred<CallEnd>();
+    api.end.mockReturnValueOnce(pending.promise);
+    const view = await render(<LiveActiveVoiceCallScreen />);
+    try {
+      await act(async () => {
+        void fireEvent.press(screen.getByTestId('live-call-end'));
+        await Promise.resolve();
+      });
+      expect(media.disconnect).toHaveBeenCalledOnce();
+      expect(screen.getByText('Ending call…')).toBeTruthy();
+      expect(useLiveCallStore.getState().ended).toBeNull();
+      await act(async () => {
+        pending.resolve(ended);
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(useLiveCallStore.getState().ended).toEqual(ended);
+      });
     } finally {
       await view.unmount();
     }
@@ -1460,6 +1774,7 @@ describe('live video consent controls', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    backgroundVideo.available = false;
     focus.active = true;
     focus.listeners.clear();
     AppState.currentState = 'active';
@@ -1479,6 +1794,128 @@ describe('live video consent controls', () => {
   });
   afterEach(() => {
     AppState.currentState = 'active';
+  });
+
+  it.each(['customer', 'host'] as const)(
+    'returns %s to their home without ending the active call',
+    async (role) => {
+      auth.role = role;
+      const view = await render(<LiveActiveVoiceCallScreen />);
+      try {
+        void fireEvent.press(
+          screen.getByRole('button', { name: 'Minimize call' }),
+        );
+        expect(router.replace).toHaveBeenCalledWith(
+          role === 'host' ? '/(host)/dashboard' : '/(customer)/home',
+        );
+        expect(api.end).not.toHaveBeenCalled();
+        expect(useLiveCallStore.getState().active).not.toBeNull();
+      } finally {
+        await view.unmount();
+      }
+    },
+  );
+
+  it('clears a completed voice recovery when the call screen regains focus', async () => {
+    auth.role = 'host';
+    useLiveCallStore.getState().setActive(call('host'));
+    const view = await render(<LiveActiveVoiceCallScreen />);
+    try {
+      await act(async () => {
+        focus.active = false;
+        for (const change of focus.listeners) change(false);
+        await Promise.resolve();
+      });
+      expect(useLiveCallStore.getState().videoSuspended).toBe(true);
+      await act(async () => {
+        focus.active = true;
+        for (const change of focus.listeners) change(true);
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(useLiveCallStore.getState().videoSuspended).toBe(false);
+      });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('keeps accepted video running when navigating away with an active call service', async () => {
+    backgroundVideo.available = true;
+    const video: CallMediaState = { ...base, state: 'ACTIVE_VIDEO' };
+    useLiveCallStore.getState().setMedia(video);
+    api.state.mockResolvedValue(video);
+    const view = await render(<LiveActiveVoiceCallScreen />);
+    try {
+      await waitFor(() => {
+        expect(media.video).toHaveBeenCalledWith(true);
+      });
+      media.video.mockClear();
+      await act(async () => {
+        focus.active = false;
+        for (const change of focus.listeners) change(false);
+        await Promise.resolve();
+      });
+      expect(media.video).not.toHaveBeenCalledWith(false);
+      expect(api.downgrade).not.toHaveBeenCalled();
+      expect(useLiveCallStore.getState().videoSuspended).toBe(false);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('keeps accepted video running when the app backgrounds with an active call service', async () => {
+    backgroundVideo.available = true;
+    let change!: (state: AppStateStatus) => void;
+    const events = vi
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation((_event, callback) => {
+        change = callback;
+        return { remove: () => undefined };
+      });
+    const video: CallMediaState = { ...base, state: 'ACTIVE_VIDEO' };
+    useLiveCallStore.getState().setMedia(video);
+    api.state.mockResolvedValue(video);
+    const view = await render(<LiveActiveVoiceCallScreen />);
+    try {
+      await waitFor(() => {
+        expect(media.video).toHaveBeenCalledWith(true);
+      });
+      media.video.mockClear();
+      await act(async () => {
+        AppState.currentState = 'background';
+        change('background');
+        await Promise.resolve();
+      });
+      expect(media.video).not.toHaveBeenCalledWith(false);
+      expect(api.downgrade).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+      events.mockRestore();
+    }
+  });
+
+  it('warns when Android cannot start the background video service', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', {
+      configurable: true,
+      value: 'android',
+    });
+    const video: CallMediaState = { ...base, state: 'ACTIVE_VIDEO' };
+    useLiveCallStore.getState().setMedia(video);
+    api.state.mockResolvedValue(video);
+    const view = await render(<LiveActiveVoiceCallScreen />);
+    try {
+      expect(
+        await screen.findByText(
+          'Background video is unavailable. Keep the app open during your video call.',
+        ),
+      ).toBeTruthy();
+      expect(media.video).toHaveBeenCalledWith(true);
+    } finally {
+      await view.unmount();
+      if (descriptor) Object.defineProperty(Platform, 'OS', descriptor);
+    }
   });
 
   it('requests as Caller, accepts as Host, then returns to voice', async () => {

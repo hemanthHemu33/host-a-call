@@ -17,6 +17,7 @@ import {
   QueryClient,
   QueryClientProvider,
   notifyManager,
+  onlineManager,
 } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -201,6 +202,7 @@ describe('existing authentication screen rate-limit behavior', () => {
   afterEach(async () => {
     await view?.unmount();
     view = undefined;
+    onlineManager.setOnline(true);
     vi.useRealTimers();
     notifyManager.setNotifyFunction((callback) => {
       callback();
@@ -245,6 +247,104 @@ describe('existing authentication screen rate-limit behavior', () => {
     await flush();
     expect(mocks.requestOtp).toHaveBeenCalledTimes(2);
     expect(mocks.replace).toHaveBeenCalledWith('/(auth)/otp');
+  });
+
+  it('pauses Get OTP after Firebase rejects repeated requests', async () => {
+    mocks.requestOtp.mockRejectedValueOnce(
+      Object.assign(new Error('Synthetic provider throttle'), {
+        code: 'auth/too-many-requests',
+      }),
+    );
+    view = await render(<LoginScreen />);
+    void fireEvent.press(screen.getByText('Get OTP'));
+    await flush();
+    expect(
+      screen.getByText(
+        'Too many code requests. Please wait before trying again.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('Get OTP').props).toMatchObject({ disabled: true });
+    void fireEvent.press(screen.getByText('Get OTP'));
+    expect(mocks.requestOtp).toHaveBeenCalledTimes(1);
+    expect(mocks.replace).not.toHaveBeenCalled();
+    void fireEvent.changeText(
+      screen.getByDisplayValue('9876543210'),
+      '9876543211',
+    );
+    expect(screen.getByText('Get OTP').props).toMatchObject({ disabled: true });
+    await advance(60_000);
+    expect(screen.getByText('Get OTP').props).toMatchObject({
+      disabled: false,
+    });
+  });
+
+  it('keeps a backend phone-specific cooldown scoped to its original number', async () => {
+    mocks.requestOtp.mockRejectedValueOnce(
+      new SamvadApiError('limited', 429, 60),
+    );
+    view = await render(<LoginScreen />);
+    void fireEvent.press(screen.getByText('Get OTP'));
+    await flush();
+    expect(screen.getByText('Get OTP').props).toMatchObject({ disabled: true });
+    void fireEvent.changeText(
+      screen.getByDisplayValue('9876543210'),
+      '9876543211',
+    );
+    expect(screen.getByText('Get OTP').props).toMatchObject({
+      disabled: false,
+    });
+  });
+
+  it('applies a temporary pause after Firebase throttles an OTP resend', async () => {
+    challenge();
+    mocks.requestOtp.mockRejectedValueOnce(
+      Object.assign(new Error('Synthetic provider throttle'), {
+        code: 'auth/too-many-requests',
+      }),
+    );
+    view = await render(<OtpVerificationScreen />);
+    void fireEvent.press(screen.getByText('Resend code'));
+    await flush();
+    expect(screen.getByText('Resend in 60s').props).toMatchObject({
+      disabled: true,
+    });
+    expect(useAuthFlowStore.getState().pendingOtpChallenge?.requestId).toBe(
+      'existing-request',
+    );
+    expect(mocks.requestOtp).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a connection recovery message when an OTP network request fails', async () => {
+    mocks.requestOtp.mockRejectedValueOnce(
+      new TypeError('Network request failed'),
+    );
+    view = await render(<LoginScreen />);
+    void fireEvent.press(screen.getByText('Get OTP'));
+    await flush();
+    expect(
+      screen.getByText('Check your internet connection and try again.'),
+    ).toBeTruthy();
+    expect(mocks.replace).not.toHaveBeenCalled();
+  });
+
+  it('explains that phone verification is unavailable when the provider cannot send SMS', async () => {
+    mocks.requestOtp.mockRejectedValueOnce(
+      Object.assign(
+        new Error('Synthetic provider error: BILLING_NOT_ENABLED'),
+        {
+          code: 'auth/internal-error',
+        },
+      ),
+    );
+    view = await render(<LoginScreen />);
+    void fireEvent.press(screen.getByText('Get OTP'));
+    await flush();
+    expect(
+      screen.getByText(
+        'Phone verification is temporarily unavailable. Please contact support.',
+      ),
+    ).toBeTruthy();
+    expect(mocks.replace).not.toHaveBeenCalled();
   });
 
   it('reuses the resend countdown and retains the existing challenge on 429', async () => {
@@ -494,7 +594,7 @@ describe('existing authentication screen rate-limit behavior', () => {
     },
   );
 
-  it('does not publish a stored account before backend restoration succeeds', async () => {
+  it('returns to login without publishing a stored account when restoration fails', async () => {
     mocks.loadSnapshot.mockResolvedValueOnce(verified);
     mocks.restore.mockRejectedValueOnce(
       new TypeError('Network request failed'),
@@ -504,7 +604,7 @@ describe('existing authentication screen rate-limit behavior', () => {
     expect(mocks.loadSnapshot).toHaveBeenCalledWith(false);
     expect(getAuthSnapshot().sessionId).toBeNull();
     expect(mocks.persist).not.toHaveBeenCalled();
-    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.replace).toHaveBeenCalledWith('/(auth)/login');
   });
 
   it('ignores backend restoration after the bootstrap screen exits', async () => {
@@ -531,6 +631,82 @@ describe('existing authentication screen rate-limit behavior', () => {
       { key: 'terms' as const, revision: 3, contentHash: 'a'.repeat(64) },
       { key: 'privacy' as const, revision: 5, contentHash: 'b'.repeat(64) },
     ],
+  });
+  it.each([
+    new TypeError('Network request failed'),
+    new SamvadApiError('Server unavailable', 503),
+  ])(
+    'offers a manual retry after a transient legal manifest failure',
+    async (failure) => {
+      mocks.legal.mockRejectedValueOnce(failure).mockResolvedValue(published());
+      view = await render(<LoginScreen />);
+      await advance(1000);
+      await flush();
+      await advance(20);
+      expect(mocks.legal).toHaveBeenCalledTimes(1);
+      expect(mocks.requestOtp).not.toHaveBeenCalled();
+      await Promise.resolve(fireEvent.press(screen.getByText('Get OTP')));
+      await flush();
+      await advance(20);
+      expect(mocks.legal).toHaveBeenCalledTimes(2);
+      expect(mocks.requestOtp).not.toHaveBeenCalled();
+      await Promise.resolve(fireEvent.press(screen.getByText('Get OTP')));
+      await flush();
+      expect(mocks.requestOtp).toHaveBeenCalledTimes(1);
+      expect(
+        useAuthFlowStore.getState().pendingOtpChallenge?.legalConsent
+          ?.documents,
+      ).toEqual(published().documents);
+    },
+  );
+  it('offers a manual retry after a legal manifest timeout', async () => {
+    mocks.legal
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Timed out'), {
+          name: 'LegalManifestTimeoutError',
+        }),
+      )
+      .mockResolvedValue(published());
+    view = await render(<LoginScreen />);
+    await advance(20);
+    expect(mocks.legal).toHaveBeenCalledTimes(1);
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+    await Promise.resolve(fireEvent.press(screen.getByText('Get OTP')));
+    await advance(20);
+    expect(mocks.legal).toHaveBeenCalledTimes(2);
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+  });
+  it('reports a network failure without delaying for automatic retries', async () => {
+    mocks.legal.mockRejectedValue(new TypeError('Network request failed'));
+    view = await render(<LoginScreen />);
+    await advance(1000);
+    await advance(2000);
+    await advance(20);
+    expect(mocks.legal).toHaveBeenCalledTimes(1);
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        'Terms and Privacy Policy could not be loaded. Tap Get OTP to retry.',
+      ),
+    ).toBeTruthy();
+  });
+  it.each([
+    new Error('Invalid legal manifest'),
+    new SamvadApiError('Bad request', 400),
+  ])('does not retry a non-transient legal failure', async (failure) => {
+    mocks.legal.mockRejectedValue(failure);
+    view = await render(<LoginScreen />);
+    await advance(5000);
+    expect(mocks.legal).toHaveBeenCalledTimes(1);
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+  });
+  it('does not retry the legal manifest after the screen closes', async () => {
+    mocks.legal.mockRejectedValue(new TypeError('Network request failed'));
+    view = await render(<LoginScreen />);
+    await view.unmount();
+    view = undefined;
+    await advance(5000);
+    expect(mocks.legal).toHaveBeenCalledTimes(1);
   });
   it('binds existing inline legal links and Get OTP to the advertised exact revisions', async () => {
     mocks.legal.mockResolvedValue(published());
@@ -563,6 +739,18 @@ describe('existing authentication screen rate-limit behavior', () => {
     });
     void fireEvent.press(screen.getByText('Loading...'));
     await flush();
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+  });
+  it('explains why OTP cannot start when the legal request is paused offline', async () => {
+    onlineManager.setOnline(false);
+    view = await render(<LoginScreen />);
+    void fireEvent.press(screen.getByText('Get OTP'));
+    await flush();
+    expect(
+      screen.getByText(
+        'Terms and Privacy Policy could not be loaded. Check your connection and try again.',
+      ),
+    ).toBeTruthy();
     expect(mocks.requestOtp).not.toHaveBeenCalled();
   });
   it('retries a failed manifest without silently accepting newly loaded documents', async () => {

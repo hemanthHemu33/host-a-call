@@ -103,9 +103,24 @@ export function signInLegalConsent(
 export async function getSignInLegalManifest(
   signal?: AbortSignal,
 ): Promise<SignInLegalManifest> {
-  const result = manifestSchema.safeParse(
-    await requestLegal('/legal/sign-in', signal),
-  );
+  let payload: unknown;
+  try {
+    payload = await requestLegal('/legal/sign-in', signal, 5_000);
+  } catch (error: unknown) {
+    if (
+      error instanceof Error &&
+      !signal?.aborted &&
+      (error.name === 'AbortError' ||
+        error.message ===
+          'The request timed out. Check your connection and try again.')
+    ) {
+      throw Object.assign(new Error('The legal manifest request timed out.'), {
+        name: 'LegalManifestTimeoutError',
+      });
+    }
+    throw error;
+  }
+  const result = manifestSchema.safeParse(payload);
   if (!result.success)
     throw new Error(
       'Terms and Privacy Policy could not be loaded. Please try again.',
@@ -152,6 +167,7 @@ export async function getLegalDocument(
 async function requestLegal(
   path: string,
   signal?: AbortSignal,
+  timeoutMs = 15_000,
 ): Promise<unknown> {
   assertOtpRequestActive(signal);
   const controller = new AbortController();
@@ -159,7 +175,7 @@ async function requestLegal(
     controller.abort();
   };
   signal?.addEventListener('abort', abort, { once: true });
-  const deadline = setTimeout(abort, 15_000);
+  const deadline = setTimeout(abort, timeoutMs);
   try {
     const payload = await requestSamvadApi<unknown>({
       method: 'GET',

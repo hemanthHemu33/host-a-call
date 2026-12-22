@@ -550,6 +550,25 @@ export function CallerCallDetailScreen() {
               <Text style={styles.refunded}>Refunded</Text>
             ) : null}
           </Card>
+          <Button
+            title="Call host"
+            testID="caller-call-again"
+            disabled={
+              blocked.isPending || blocked.isError || blocked.data?.blocked
+            }
+            onPress={() => {
+              if (accountSessionId !== useAuthStore.getState().sessionId)
+                return;
+              haptics.selection();
+              router.push({
+                pathname: appRoutes.callOutgoing.path,
+                params: {
+                  discoveryHostId: record.peerId,
+                  discoveryAutoConnect: 'true',
+                },
+              });
+            }}
+          />
           {record.state === 'ENDED' ? (
             <LiveFeedbackCard
               sessionId={record.sessionId}

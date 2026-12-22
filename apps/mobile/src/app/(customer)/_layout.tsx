@@ -9,6 +9,7 @@ import {
   getFloatingTabBarStyle,
 } from '@/components/ui/FloatingTabBar';
 import { ui } from '@/components/ui/theme';
+import { AnimatedTabIcon } from '@/components/ui/motion';
 
 type TabIconProps = {
   color: ColorValue;
@@ -48,10 +49,14 @@ function RecentsTabIcon({ color, focused, size }: TabIconProps) {
   if (focused) {
     return (
       <Svg fill="none" height={iconSize} viewBox="0 0 24 24" width={iconSize}>
-        <Circle cx="12" cy="12" fill={color} r="10" />
+        <Path
+          d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14Z"
+          fill={color}
+          fillRule="evenodd"
+        />
         <Path
           d="M12 6.5V12l4 2.4"
-          stroke={ui.color.text.inverse}
+          stroke={color}
           strokeLinecap="round"
           strokeLinejoin="round"
           strokeWidth="2.3"
@@ -147,7 +152,9 @@ export default function CustomerLayout() {
         name="home"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <HomeTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <HomeTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Home" />
@@ -159,7 +166,9 @@ export default function CustomerLayout() {
         name="calls"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <RecentsTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <RecentsTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Recents" />
@@ -172,7 +181,9 @@ export default function CustomerLayout() {
         name="profile"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <ProfileTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <ProfileTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Profile" />

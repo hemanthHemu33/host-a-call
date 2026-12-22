@@ -88,6 +88,7 @@ import {
   verifySamvadHostUpi,
   refreshSamvadHostUpiVerification,
   requestSamvadApi,
+  requestSamvadCallFromHistory,
 } from './samvad-auth.api';
 
 describe('Samvad read request lifecycle', () => {
@@ -95,6 +96,28 @@ describe('Samvad read request lifecycle', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('posts an authenticated request for the selected call and validates the result', async () => {
+    const fetchMock = vi
+      .fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValue(new Response('{"success":true}'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      requestSamvadCallFromHistory('host-token', 'call/one'),
+    ).resolves.toEqual({ success: true });
+    expect(fetchMock.mock.calls[0]?.[0]).toContain(
+      '/calls/history/call%2Fone/request-call',
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(
+      (fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>)
+        .Authorization,
+    ).toBe('Bearer host-token');
+    await expect(
+      requestSamvadCallFromHistory('host-token', ''),
+    ).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it.each(['fetch', 'body'])(

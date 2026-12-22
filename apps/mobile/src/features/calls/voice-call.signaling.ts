@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useRouter } from 'expo-router';
 import { io } from 'socket.io-client';
+import { AppState } from 'react-native';
 
 import { mobileRuntimeConfig } from '@/config/runtime';
 import {
@@ -21,6 +22,7 @@ import {
 import { disconnectVoiceMedia } from './voice-call.media';
 import { captureLiveCallScope, useLiveCallStore } from './voice-call.state';
 import { settleSuspendedCallVideo } from './voice-call.video-recovery';
+import { updateHostAvailability } from './host-availability';
 
 const signalingUrl = `${new URL(mobileRuntimeConfig.apiBaseUrl).origin}/signaling`;
 
@@ -276,6 +278,36 @@ export function useVoiceCallSignaling() {
       if (heartbeat !== null) clearInterval(heartbeat);
       heartbeat = setInterval(() => socket.emit('ping_heartbeat'), 30_000);
       socket.emit('ping_heartbeat');
+      if (role === 'host')
+        void updateHostAvailability(sessionId).catch(() => undefined);
+      void reconcile(false);
+    });
+    socket.on('pong_heartbeat', (payload: unknown) => {
+      if (
+        !disposed &&
+        signalingReady &&
+        role === 'host' &&
+        useLiveCallStore.getState().active === null &&
+        typeof payload === 'object' &&
+        payload !== null &&
+        'presenceRefreshed' in payload &&
+        payload.presenceRefreshed === false
+      )
+        void updateHostAvailability(sessionId).catch(() => undefined);
+    });
+    let wasBackground = AppState.currentState === 'background';
+    const appState = AppState.addEventListener('change', (state) => {
+      if (state === 'background') wasBackground = true;
+      if (state !== 'active' || disposed) return;
+      const returnedFromBackground = wasBackground;
+      wasBackground = false;
+      if (signalingReady) {
+        socket.emit('ping_heartbeat');
+      }
+      if (role === 'host' && returnedFromBackground)
+        void updateHostAvailability(sessionId, true).catch(() => undefined);
+      else if (role === 'host' && signalingReady)
+        void updateHostAvailability(sessionId).catch(() => undefined);
       void reconcile(false);
     });
     socket.on('disconnect', (reason: unknown) => {
@@ -336,6 +368,7 @@ export function useVoiceCallSignaling() {
     return () => {
       disposed = true;
       authentication.abort();
+      appState.remove();
       mediaRead?.abort();
       if (retry !== null) clearTimeout(retry);
       if (heartbeat !== null) clearInterval(heartbeat);

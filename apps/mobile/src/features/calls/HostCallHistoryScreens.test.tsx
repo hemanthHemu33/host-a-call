@@ -14,7 +14,7 @@ import { Pressable, Text, View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { api, auth, haptics, params, router } = vi.hoisted(() => ({
-  api: { history: vi.fn(), detail: vi.fn() },
+  api: { history: vi.fn(), detail: vi.fn(), requestCall: vi.fn() },
   auth: { sessionId: 'host-session', role: 'host' },
   haptics: { selection: vi.fn() },
   params: { callId: 'call-1' },
@@ -120,6 +120,7 @@ vi.mock('@/store/auth.store', () => ({
   ),
 }));
 vi.mock('@/features/auth/samvad-session.storage', () => ({
+  getSamvadSessionVersion: () => 1,
   withSamvadTokenRefresh: async (
     operation: (token: string) => Promise<unknown>,
   ) => ({
@@ -130,6 +131,7 @@ vi.mock('@/features/auth/samvad-auth.api', async () => ({
   ...(await vi.importActual('@/features/auth/samvad-auth.api')),
   getSamvadHostCallHistory: api.history,
   getSamvadHostCallHistoryDetail: api.detail,
+  requestSamvadCallFromHistory: api.requestCall,
 }));
 
 import {
@@ -181,6 +183,7 @@ describe('host call history', () => {
     vi.clearAllMocks();
     api.history.mockReset();
     api.detail.mockReset();
+    api.requestCall.mockReset().mockResolvedValue({ success: true });
     auth.sessionId = 'host-session';
     auth.role = 'host';
     params.callId = 'call-1';
@@ -451,5 +454,27 @@ describe('host call history', () => {
       pathname: '/call/report',
       params: { sessionId: 'call-1' },
     });
+  });
+
+  it('requests a call from the owned detail and reports queued delivery', async () => {
+    api.detail.mockResolvedValue(call);
+    await renderWithQueryClient(<HostCallDetailScreen />);
+    await screen.findByText('Call earnings');
+    void fireEvent.press(screen.getByTestId('host-request-call'));
+    expect(
+      await screen.findByText('Request recorded, or already requested today.'),
+    ).toBeTruthy();
+    expect(api.requestCall).toHaveBeenCalledWith('host-token', 'call-1');
+  });
+
+  it('shows a retryable failure when the request cannot be queued', async () => {
+    api.detail.mockResolvedValue(call);
+    api.requestCall.mockRejectedValueOnce(new Error('Unavailable'));
+    await renderWithQueryClient(<HostCallDetailScreen />);
+    await screen.findByText('Call earnings');
+    void fireEvent.press(screen.getByTestId('host-request-call'));
+    expect(
+      await screen.findByText('Could not send the request. Please try again.'),
+    ).toBeTruthy();
   });
 });

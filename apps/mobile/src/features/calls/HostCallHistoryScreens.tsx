@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -21,11 +21,15 @@ import { ui } from '@/components/ui/theme';
 import {
   getSamvadHostCallHistory,
   getSamvadHostCallHistoryDetail,
+  requestSamvadCallFromHistory,
   SamvadApiError,
   type SamvadHostCallHistoryItem,
   type SamvadHostCallHistoryPage,
 } from '@/features/auth/samvad-auth.api';
-import { withSamvadTokenRefresh } from '@/features/auth/samvad-session.storage';
+import {
+  getSamvadSessionVersion,
+  withSamvadTokenRefresh,
+} from '@/features/auth/samvad-session.storage';
 import { useHaptics } from '@/motion/MotionProvider';
 import { appRoutes } from '@/navigation/routes';
 import { useAuthStore } from '@/store/auth.store';
@@ -254,6 +258,21 @@ export function HostCallDetailScreen() {
       : null;
   const authSessionId = useAuthStore((state) => state.sessionId);
   const role = useAuthStore((state) => state.role);
+  const requestCall = useMutation({
+    mutationFn: async (input: {
+      accountId: string;
+      callId: string;
+      version: number;
+    }) => {
+      if (useAuthStore.getState().sessionId !== input.accountId)
+        throw new Error('The signed-in account changed.');
+      await withSamvadTokenRefresh(
+        (token) => requestSamvadCallFromHistory(token, input.callId),
+        undefined,
+        input.version,
+      );
+    },
+  });
   const queryKey = [...historyKey(authSessionId), sessionId, role] as const;
   const query = useQuery({
     enabled: sessionId !== null && authSessionId !== null && role === 'host',
@@ -339,6 +358,33 @@ export function HostCallDetailScreen() {
               Payout status is available in Earnings.
             </Text>
           </Card>
+          <Button
+            title="Request a call"
+            testID="host-request-call"
+            loading={requestCall.isPending}
+            disabled={requestCall.isPending}
+            onPress={() => {
+              if (authSessionId !== useAuthStore.getState().sessionId) return;
+              haptics.selection();
+              requestCall.mutate({
+                accountId: authSessionId,
+                callId: record.sessionId,
+                version: getSamvadSessionVersion(),
+              });
+            }}
+          />
+          {requestCall.variables?.accountId === authSessionId &&
+          requestCall.variables.callId === record.sessionId ? (
+            requestCall.isSuccess ? (
+              <Text style={styles.meta}>
+                Request recorded, or already requested today.
+              </Text>
+            ) : requestCall.isError ? (
+              <Text accessibilityRole="alert" style={styles.meta}>
+                Could not send the request. Please try again.
+              </Text>
+            ) : null
+          ) : null}
           <Button
             title="Report caller"
             variant="secondary"

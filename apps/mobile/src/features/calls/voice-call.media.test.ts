@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 
 type TestHandler = {
+  onLocalVideoStateChanged?: (
+    source: number,
+    state: number,
+    reason: number,
+  ) => void;
   onConnectionStateChanged?: (_connection: unknown, state: number) => void;
-  onJoinChannelSuccess?: () => void;
+  onJoinChannelSuccess?: (connection?: { localUid: number }) => void;
   onUserJoined?: (_connection: unknown, uid: number) => void;
   onUserOffline?: () => void;
   onTokenPrivilegeWillExpire?: () => void;
@@ -44,6 +49,10 @@ const api = vi.hoisted(() => ({
     ) => Promise<unknown>
   >(() => Promise.resolve({})),
   renew: vi.fn(() => Promise.resolve({ token: 'renewed-token' })),
+  recoverVideo: vi.fn(() => Promise.resolve(null)),
+  startPip: vi.fn<(...args: unknown[]) => void>(),
+  preparePip: vi.fn(() => true),
+  stopPip: vi.fn(),
 }));
 
 vi.mock('expo-audio', () => ({
@@ -63,6 +72,13 @@ vi.mock('react-native-agora', () => ({
     ConnectionStateConnected: 3,
     ConnectionStateFailed: 5,
     ConnectionStateReconnecting: 4,
+  },
+  VideoSourceType: { VideoSourceCameraPrimary: 0 },
+  LocalVideoStreamState: { LocalVideoStreamStateFailed: 3 },
+  LocalVideoStreamReason: {
+    LocalVideoStreamReasonCaptureInbackground: 6,
+    LocalVideoStreamReasonCaptureMultipleForegroundApps: 7,
+    LocalVideoStreamReasonDeviceInterrupt: 14,
   },
   createAgoraRtcEngine: () => ({
     enableAudio: () => 0,
@@ -95,6 +111,15 @@ vi.mock('./voice-call.api', () => ({
   reportVoiceMediaConnection: api.report,
   renewVoiceToken: api.renew,
 }));
+vi.mock('./voice-call.video-recovery', () => ({
+  settleSuspendedCallVideo: api.recoverVideo,
+}));
+vi.mock('./ios-call-pip', () => ({
+  startIosCallPictureInPicture: api.startPip,
+  prepareIosCallPictureInPicture: api.preparePip,
+  stopIosCallPictureInPicture: api.stopPip,
+  isIosCallPictureInPictureActive: () => false,
+}));
 
 import {
   connectVoiceMedia,
@@ -105,6 +130,7 @@ import {
   setVoiceMuted,
   setVoiceSpeaker,
   isVoiceMediaConnected,
+  startCallPictureInPicture,
 } from './voice-call.media';
 import { useLiveCallStore } from './voice-call.state';
 import type { ActiveCall, CallMediaState } from './voice-call.api';
@@ -168,6 +194,10 @@ describe('Agora voice media', () => {
     native.preview.mockClear();
     api.grace.mockClear();
     api.report.mockReset();
+    api.recoverVideo.mockReset().mockResolvedValue(null);
+    api.startPip.mockReset();
+    api.preparePip.mockReset().mockReturnValue(true);
+    api.stopPip.mockReset();
     useLiveCallStore.getState().reset();
   });
 
@@ -186,7 +216,7 @@ describe('Agora voice media', () => {
     await vi.waitFor(() => {
       expect(native.join).toHaveBeenCalledOnce();
     });
-    native.handler?.onJoinChannelSuccess?.();
+    native.handler?.onJoinChannelSuccess?.({ localUid: 123 });
     await pending;
   };
 
@@ -780,6 +810,103 @@ describe('Agora voice media', () => {
     expect(native.stopPreview).toHaveBeenCalledOnce();
   });
 
+  it.each([6, 7, 14])(
+    'stops interrupted camera capture and requests voice recovery for reason %i',
+    async (reason) => {
+      await join();
+      useLiveCallStore
+        .getState()
+        .setMedia({ ...reconnecting, state: 'ACTIVE_VIDEO', revision: 2 });
+      setCallVideoEnabled(true);
+      native.handler?.onLocalVideoStateChanged?.(0, 0, reason);
+      expect(native.localVideo).toHaveBeenLastCalledWith(false);
+      expect(useLiveCallStore.getState().videoSuspended).toBe(true);
+      expect(api.recoverVideo).toHaveBeenCalledWith(call);
+      expect(useLiveCallStore.getState().error).toContain('Camera interrupted');
+    },
+  );
+
+  it('ignores normal video events and interruptions for other sources', async () => {
+    await join();
+    useLiveCallStore
+      .getState()
+      .setMedia({ ...reconnecting, state: 'ACTIVE_VIDEO', revision: 2 });
+    setCallVideoEnabled(true);
+    native.handler?.onLocalVideoStateChanged?.(0, 1, 0);
+    native.handler?.onLocalVideoStateChanged?.(2, 3, 6);
+    expect(native.localVideo).toHaveBeenLastCalledWith(true);
+    expect(api.recoverVideo).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed voice transition without reviving the camera', async () => {
+    await join();
+    useLiveCallStore
+      .getState()
+      .setMedia({ ...reconnecting, state: 'ACTIVE_VIDEO', revision: 2 });
+    setCallVideoEnabled(true);
+    api.recoverVideo.mockRejectedValueOnce(new Error('Connection unavailable'));
+    native.handler?.onLocalVideoStateChanged?.(0, 3, 1);
+    await vi.waitFor(() => {
+      expect(useLiveCallStore.getState().error).toContain(
+        'Could not return to voice',
+      );
+    });
+    expect(native.localVideo).toHaveBeenLastCalledWith(false);
+    expect(useLiveCallStore.getState().videoSuspended).toBe(true);
+  });
+
+  it('ties picture-in-picture cleanup and recovery to the current call', async () => {
+    await join();
+    useLiveCallStore
+      .getState()
+      .setMedia({ ...reconnecting, state: 'ACTIVE_VIDEO', revision: 2 });
+    setCallVideoEnabled(true);
+    native.handler?.onUserJoined?.(null, 456);
+    startCallPictureInPicture();
+    expect(api.startPip).toHaveBeenCalledWith(
+      expect.anything(),
+      sessionId,
+      'private-channel',
+      123,
+      456,
+      expect.any(Function),
+    );
+    const stopped = api.startPip.mock.calls[0][5] as (failed: boolean) => void;
+    AppState.currentState = 'background';
+    stopped(false);
+    expect(useLiveCallStore.getState().videoSuspended).toBe(true);
+    expect(native.localVideo).toHaveBeenLastCalledWith(false);
+    expect(api.recoverVideo).toHaveBeenCalledWith(call);
+    disconnectVoiceMedia();
+    api.recoverVideo.mockClear();
+    stopped(true);
+    expect(api.recoverVideo).not.toHaveBeenCalled();
+  });
+
+  it('prepares automatic iOS picture-in-picture when the video peer is ready', async () => {
+    const previous = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    try {
+      await join();
+      useLiveCallStore
+        .getState()
+        .setMedia({ ...reconnecting, state: 'ACTIVE_VIDEO', revision: 2 });
+      native.handler?.onUserJoined?.(null, 456);
+      setCallVideoEnabled(true);
+      expect(api.preparePip).toHaveBeenCalledWith(
+        expect.anything(),
+        sessionId,
+        'private-channel',
+        123,
+        456,
+        expect.any(Function),
+      );
+      expect(api.startPip).not.toHaveBeenCalled();
+    } finally {
+      if (previous) Object.defineProperty(Platform, 'OS', previous);
+    }
+  });
+
   it('stops a publishing camera on background even without the screen listener', async () => {
     let change: ((state: AppStateStatus) => void) | undefined;
     const remove = vi.fn();
@@ -871,6 +998,27 @@ describe('Agora voice media', () => {
       expect.objectContaining({
         publishMicrophoneTrack: true,
         publishCameraTrack: true,
+      }),
+    );
+  });
+
+  it('restores the selected audio controls after the camera stops', async () => {
+    await join();
+    useLiveCallStore
+      .getState()
+      .setMedia({ ...reconnecting, state: 'ACTIVE_VIDEO', revision: 2 });
+    setVoiceSpeaker(true);
+    setVoiceMuted(true);
+    setCallVideoEnabled(true);
+    native.audioMute.mockClear();
+    native.speaker.mockClear();
+    setCallVideoEnabled(false);
+    expect(native.audioMute).toHaveBeenLastCalledWith(true);
+    expect(native.speaker).toHaveBeenLastCalledWith(true);
+    expect(native.updateVideo).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        publishMicrophoneTrack: false,
+        publishCameraTrack: false,
       }),
     );
   });

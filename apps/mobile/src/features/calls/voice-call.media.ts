@@ -3,7 +3,7 @@ import {
   requestRecordingPermissionsAsync,
 } from 'expo-audio';
 import { Camera } from 'expo-camera';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import type { createAgoraRtcEngine } from 'react-native-agora';
 
 import type { ActiveCall } from './voice-call.api';
@@ -13,6 +13,17 @@ import {
   startVoiceGrace,
 } from './voice-call.api';
 import { captureLiveCallScope, useLiveCallStore } from './voice-call.state';
+import {
+  canContinueCallVideo,
+  startCallForegroundService,
+  stopCallForegroundService,
+} from './call-foreground-service';
+import { settleSuspendedCallVideo } from './voice-call.video-recovery';
+import {
+  prepareIosCallPictureInPicture,
+  startIosCallPictureInPicture,
+  stopIosCallPictureInPicture,
+} from './ios-call-pip';
 
 type AgoraEngine = ReturnType<typeof createAgoraRtcEngine>;
 type AgoraHandler = Parameters<AgoraEngine['registerEventHandler']>[0];
@@ -21,6 +32,7 @@ let engine: AgoraEngine | null = null;
 let handler: AgoraHandler | null = null;
 let connectedSessionId: string | null = null;
 let connectedUserId: string | null = null;
+let connectedLocalUid: number | null = null;
 let channelJoined = false;
 let connecting: Promise<void> | null = null;
 let connectingGeneration: number | null = null;
@@ -50,6 +62,7 @@ export const ensureCallCameraPermission = async () => {
 };
 
 const stopCallCamera = (current: AgoraEngine) => {
+  stopIosCallPictureInPicture();
   let failure: Error | undefined;
   let captureStopped = false;
   for (const stop of [
@@ -71,6 +84,18 @@ const stopCallCamera = (current: AgoraEngine) => {
       checkCode(current.enableLocalVideo(false), 'Camera shutdown');
       captureStopped = true;
     },
+    () => {
+      if (!channelJoined) return;
+      const controls = useLiveCallStore.getState();
+      checkCode(
+        current.muteLocalAudioStream(controls.microphoneMuted),
+        'Microphone restoration',
+      );
+      checkCode(
+        current.setEnableSpeakerphone(controls.speakerEnabled),
+        'Audio route restoration',
+      );
+    },
   ]) {
     try {
       stop();
@@ -87,7 +112,10 @@ const stopCallCamera = (current: AgoraEngine) => {
 export const setCallVideoEnabled = (enabled: boolean) => {
   if (enabled) requireVideoConsent();
   if (engine === null) throw new Error('Call media is not connected.');
-  if (videoEnabled === enabled) return;
+  if (videoEnabled === enabled) {
+    if (enabled) prepareCallPictureInPicture();
+    return;
+  }
   if (enabled) {
     try {
       checkCode(engine.enableVideo(), 'Camera setup');
@@ -105,6 +133,7 @@ export const setCallVideoEnabled = (enabled: boolean) => {
       );
       videoEnabled = true;
       useLiveCallStore.getState().setVideoControls({ cameraPaused: false });
+      prepareCallPictureInPicture();
     } catch (cause) {
       try {
         stopCallCamera(engine);
@@ -161,6 +190,8 @@ function requireVideoConsent() {
 }
 
 export const disconnectVoiceMedia = () => {
+  stopIosCallPictureInPicture();
+  stopCallForegroundService();
   mediaGeneration += 1;
   cancelJoin?.();
   cancelJoin = null;
@@ -172,6 +203,7 @@ export const disconnectVoiceMedia = () => {
   handler = null;
   connectedSessionId = null;
   connectedUserId = null;
+  connectedLocalUid = null;
   channelJoined = false;
   videoEnabled = false;
   useLiveCallStore.getState().setPeerConnected(false);
@@ -206,6 +238,79 @@ export const disconnectVoiceMedia = () => {
 
 export const isVoiceMediaConnected = (sessionId: string) =>
   channelJoined && connectedSessionId === sessionId;
+
+const configureCallPictureInPicture = (start: boolean) => {
+  requireVideoConsent();
+  const current = useLiveCallStore.getState();
+  const call = current.active;
+  const owner = engine;
+  if (
+    owner === null ||
+    call === null ||
+    !videoEnabled ||
+    current.cameraPaused ||
+    connectedLocalUid === null ||
+    current.remoteUid === null
+  )
+    throw new Error(
+      'Wait for the other person to connect before minimizing video.',
+    );
+  const isCurrent = captureLiveCallScope(call);
+  const args: Parameters<typeof prepareIosCallPictureInPicture> = [
+    owner,
+    call.sessionId,
+    call.channelName,
+    connectedLocalUid,
+    current.remoteUid,
+    (failed) => {
+      if (!isCurrent() || engine !== owner) return;
+      const state = useLiveCallStore.getState();
+      if (failed) state.setError('Picture-in-picture could not start.');
+      if (AppState.currentState === 'active' && state.videoScreenActive) {
+        if (!failed) prepareCallPictureInPicture();
+        return;
+      }
+      if (state.media?.state !== 'ACTIVE_VIDEO') return;
+      state.setVideoControls({ videoSuspended: true });
+      void settleSuspendedCallVideo(call).catch(() => {
+        if (isCurrent())
+          useLiveCallStore
+            .getState()
+            .setError('Could not return to voice. Please retry.');
+      });
+    },
+  ];
+  if (start) {
+    startIosCallPictureInPicture(...args);
+    return true;
+  }
+  return prepareIosCallPictureInPicture(...args);
+};
+
+function prepareCallPictureInPicture() {
+  if (
+    Platform.OS !== 'ios' ||
+    AppState.currentState !== 'active' ||
+    !videoEnabled ||
+    connectedLocalUid === null ||
+    useLiveCallStore.getState().remoteUid === null
+  )
+    return;
+  try {
+    if (!configureCallPictureInPicture(false))
+      throw new Error('Automatic picture-in-picture is unavailable.');
+  } catch {
+    useLiveCallStore
+      .getState()
+      .setError(
+        'Background video is unavailable. Keep the app open during your video call.',
+      );
+  }
+}
+
+export const startCallPictureInPicture = () => {
+  configureCallPictureInPicture(true);
+};
 
 export const setVoiceMuted = (muted: boolean) => {
   if (engine === null) throw new Error('Voice media is not connected.');
@@ -251,14 +356,33 @@ export const connectVoiceMedia = async (call: ActiveCall): Promise<void> => {
       throw new Error('Voice connection was cancelled.');
     disconnectVoiceMedia();
     const generation = mediaGeneration;
+    const backgroundReady = await startCallForegroundService(
+      call.sessionId,
+      false,
+      isCurrent,
+    );
+    if (!isCurrent() || generation !== mediaGeneration)
+      throw new Error('Voice connection was cancelled.');
+    if (
+      !backgroundReady &&
+      Platform.OS === 'android' &&
+      AppState.currentState === 'active'
+    )
+      useLiveCallStore
+        .getState()
+        .setError(
+          'Background calling is unavailable on this device. Keep the app open during your call.',
+        );
+    // Associate the service with this call before the asynchronous SDK import,
+    // so cancellation or import failure also releases the service.
+    connectedSessionId = call.sessionId;
+    connectedUserId = call.userId;
     const agora = await import('react-native-agora');
     if (!isCurrent()) throw new Error('This call is no longer active.');
     if (generation !== mediaGeneration)
       throw new Error('Voice connection was cancelled.');
     const nextEngine = agora.createAgoraRtcEngine();
     engine = nextEngine;
-    connectedSessionId = call.sessionId;
-    connectedUserId = call.userId;
     checkCode(nextEngine.initialize({ appId }), 'Audio setup');
     checkCode(
       nextEngine.setChannelProfile(
@@ -430,7 +554,8 @@ export const connectVoiceMedia = async (call: ActiveCall): Promise<void> => {
         return;
       }
       if (
-        !state.videoScreenActive ||
+        (!state.videoScreenActive &&
+          !canContinueCallVideo(connectedSessionId)) ||
         state.videoSuspended ||
         state.media?.state !== 'ACTIVE_VIDEO'
       )
@@ -445,7 +570,11 @@ export const connectVoiceMedia = async (call: ActiveCall): Promise<void> => {
     const appStateSubscription = AppState.addEventListener(
       'change',
       (state) => {
-        if (state !== 'active' && engine === nextEngine) {
+        if (
+          state !== 'active' &&
+          engine === nextEngine &&
+          !canContinueCallVideo(connectedSessionId)
+        ) {
           const current = useLiveCallStore.getState();
           if (
             current.media?.state === 'ACTIVE_VIDEO' ||
@@ -476,8 +605,44 @@ export const connectVoiceMedia = async (call: ActiveCall): Promise<void> => {
         finish(new Error('Voice connection was cancelled.'));
       };
       handler = {
-        onJoinChannelSuccess: () => {
+        onLocalVideoStateChanged: (source, state, reason) => {
+          if (
+            engine !== nextEngine ||
+            !videoEnabled ||
+            source !== agora.VideoSourceType.VideoSourceCameraPrimary ||
+            (state !==
+              agora.LocalVideoStreamState.LocalVideoStreamStateFailed &&
+              reason !==
+                agora.LocalVideoStreamReason
+                  .LocalVideoStreamReasonCaptureInbackground &&
+              reason !==
+                agora.LocalVideoStreamReason
+                  .LocalVideoStreamReasonCaptureMultipleForegroundApps &&
+              reason !==
+                agora.LocalVideoStreamReason
+                  .LocalVideoStreamReasonDeviceInterrupt)
+          )
+            return;
+          useLiveCallStore
+            .getState()
+            .setError('Camera interrupted. Returning to voice.');
+          stopSuspendedCamera();
+          void settleSuspendedCallVideo(call).catch(() => {
+            if (isCurrent())
+              useLiveCallStore
+                .getState()
+                .setError(
+                  'Camera interrupted. Could not return to voice; please retry.',
+                );
+          });
+        },
+        onJoinChannelSuccess: (connection) => {
           if (engine !== nextEngine) return;
+          connectedLocalUid =
+            typeof connection?.localUid === 'number' &&
+            Number.isInteger(connection.localUid)
+              ? connection.localUid
+              : null;
           try {
             const controls = useLiveCallStore.getState();
             checkCode(
@@ -506,6 +671,7 @@ export const connectVoiceMedia = async (call: ActiveCall): Promise<void> => {
         onUserJoined: (_connection, uid) => {
           if (engine !== nextEngine) return;
           useLiveCallStore.getState().setRemoteUid(uid);
+          prepareCallPictureInPicture();
           markPeerJoined();
         },
         onUserOffline: () => {

@@ -213,6 +213,47 @@ describe('Firebase OTP exchange retry', () => {
     expect(firebase.confirm).toHaveBeenCalledTimes(2);
   });
 
+  it('loads device context while confirming OTP and does not exchange after cancellation', async () => {
+    const token = deferred<string>();
+    firebase.confirm.mockResolvedValue({
+      user: { getIdToken: () => token.promise },
+    });
+    firebase.signInWithPhoneNumber.mockResolvedValue({
+      confirm: firebase.confirm,
+    });
+    await requestFirebasePhoneOtp('+919876543210');
+    const device = vi.fn(() =>
+      Promise.resolve({
+        deviceFingerprint: 'device-1',
+        deviceName: 'Test Android',
+        platform: 'android' as const,
+      }),
+    );
+    const exchange = vi.fn();
+    const adapter = createSamvadCustomerAuthAdapter(
+      undefined,
+      undefined,
+      device,
+      exchange,
+    );
+    const controller = new AbortController();
+    const pending = adapter.verifyOtp({
+      code: '123456',
+      phoneNumber: '+919876543210',
+      requestId: 'request-1',
+      signal: controller.signal,
+    });
+    expect(device).toHaveBeenCalledOnce();
+    expect(exchange).not.toHaveBeenCalled();
+    const rejected = expect(pending).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    controller.abort();
+    token.resolve('verified-token');
+    await rejected;
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
   it('retries backend identity exchange without consuming the Firebase confirmation again', async () => {
     firebase.confirm.mockResolvedValue({
       user: { getIdToken: () => Promise.resolve('verified-token') },

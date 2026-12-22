@@ -147,22 +147,33 @@ export const getNextInvalidAttemptCount = (
   maxAttempts: number = otpMaxInvalidAttempts,
 ) => Math.min(maxAttempts, currentAttempts + 1);
 
+export const isFirebaseOtpThrottle = (error: unknown): boolean =>
+  error !== null &&
+  typeof error === 'object' &&
+  'code' in error &&
+  error.code === 'auth/too-many-requests';
+
 export const getOtpRetryAfterSeconds = (error: unknown): number | null => {
+  // Firebase does not publish a retry deadline. Apply a short local pause to
+  // discourage repeat requests; the provider may require a longer wait.
+  const firebaseThrottle = isFirebaseOtpThrottle(error);
   if (
-    !error ||
-    typeof error !== 'object' ||
-    !('status' in error) ||
-    error.status !== 429 ||
-    !('retryAfterSeconds' in error)
-  )
-    return null;
-  const value = error.retryAfterSeconds;
-  return typeof value === 'number' &&
-    Number.isSafeInteger(value) &&
-    value > 0 &&
-    value <= 86_400
-    ? value
-    : null;
+    error !== null &&
+    typeof error === 'object' &&
+    'status' in error &&
+    error.status === 429 &&
+    'retryAfterSeconds' in error
+  ) {
+    const value = error.retryAfterSeconds;
+    if (
+      typeof value === 'number' &&
+      Number.isSafeInteger(value) &&
+      value > 0 &&
+      value <= 86_400
+    )
+      return firebaseThrottle ? Math.max(60, value) : value;
+  }
+  return firebaseThrottle ? 60 : null;
 };
 
 export const getOtpErrorMessage = (
@@ -224,8 +235,15 @@ export const getOtpErrorMessage = (
       ? 'Too many code requests. Please wait before trying again.'
       : 'Too many unsuccessful attempts. Please wait or request a new code.';
   }
-  if (details.includes('network-request-failed')) {
+  if (
+    details.includes('network-request-failed') ||
+    details.includes('network request failed') ||
+    details.includes('failed to fetch')
+  ) {
     return 'Check your internet connection and try again.';
+  }
+  if (details.includes('billing_not_enabled')) {
+    return 'Phone verification is temporarily unavailable. Please contact support.';
   }
   if (
     details.includes('app-not-authorized') ||
