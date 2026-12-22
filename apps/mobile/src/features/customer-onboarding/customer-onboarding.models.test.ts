@@ -21,7 +21,14 @@ describe('customer onboarding models', () => {
   it('rejects invalid and future dates of birth', () => {
     const referenceDate = new Date('2026-07-16T00:00:00.000Z');
 
-    expect(validateDateOfBirthInput('01/01/2010', referenceDate)).toBeNull();
+    expect(validateDateOfBirthInput('01/01/2008', referenceDate)).toBeNull();
+    expect(validateDateOfBirthInput('16/07/2008', referenceDate)).toBeNull();
+    expect(validateDateOfBirthInput('17/07/2008', referenceDate)).toBe(
+      'You must be at least 18 years old.',
+    );
+    expect(validateDateOfBirthInput('01/01/2010', referenceDate)).toBe(
+      'You must be at least 18 years old.',
+    );
     expect(validateDateOfBirthInput('01/01/2027', referenceDate)).toBe(
       'Date of birth cannot be in the future.',
     );
@@ -179,7 +186,7 @@ describe('customer onboarding models', () => {
         new Date('2026-07-16T00:00:00.000Z'),
       ),
     ).toEqual({
-      dateOfBirthInput: null,
+      dateOfBirthInput: 'You must be at least 18 years old.',
       displayName: 'Enter the name you want hosts and support to use.',
       gender: 'Choose a gender option.',
     });

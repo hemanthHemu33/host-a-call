@@ -1,3 +1,3 @@
-import { VoiceCallScreen } from '@/features/calls/CallScreens';
+import { LiveActiveVoiceCallScreen } from '@/features/calls/LiveVoiceScreens';
 
-export default VoiceCallScreen;
+export default LiveActiveVoiceCallScreen;

@@ -16,14 +16,8 @@ const referralContractHistoryStatusSchema = z.enum([
   'rejected',
   'expired',
 ]);
-export type ReferralContractHistoryStatus = z.infer<
-  typeof referralContractHistoryStatusSchema
->;
 
 const referralContractPerspectiveSchema = z.enum(['new-customer', 'referrer']);
-export type ReferralContractPerspective = z.infer<
-  typeof referralContractPerspectiveSchema
->;
 
 const referralContractTimelineStepKeySchema = z.enum([
   'joined',
@@ -41,16 +35,13 @@ const referralContractTimelineStepStateSchema = z.enum([
   'expired',
 ]);
 
-export const referralContractTimelineStepSchema = z.object({
+const referralContractTimelineStepSchema = z.object({
   completedAtIso: z.iso.datetime().nullable().default(null),
   helperText: z.string().min(1),
   key: referralContractTimelineStepKeySchema,
   label: z.string().min(1),
   state: referralContractTimelineStepStateSchema,
 });
-export type ReferralContractTimelineStep = z.infer<
-  typeof referralContractTimelineStepSchema
->;
 
 const referralContractReviewStatusSchema = z.enum([
   'none',
@@ -60,13 +51,10 @@ const referralContractReviewStatusSchema = z.enum([
   'fraud-review',
 ]);
 
-export const referralContractReviewSchema = z.object({
+const referralContractReviewSchema = z.object({
   message: z.string().min(1).nullable().default(null),
   status: referralContractReviewStatusSchema,
 });
-export type ReferralContractReview = z.infer<
-  typeof referralContractReviewSchema
->;
 
 const referralContractLedgerReleaseStateSchema = z.enum([
   'not-linked',
@@ -74,16 +62,13 @@ const referralContractLedgerReleaseStateSchema = z.enum([
   'verified',
 ]);
 
-export const referralContractLedgerLinkSchema = z.object({
+const referralContractLedgerLinkSchema = z.object({
   releaseState: referralContractLedgerReleaseStateSchema,
   rewardTransactionId: z.string().min(1).nullable().default(null),
   rewardTransactionReferenceId: z.string().min(1).nullable().default(null),
 });
-export type ReferralContractLedgerLink = z.infer<
-  typeof referralContractLedgerLinkSchema
->;
 
-export const referralContractHistoryRecordSchema = z.object({
+const referralContractHistoryRecordSchema = z.object({
   code: z.string().min(1),
   createdAtIso: z.iso.datetime(),
   headline: z.string().min(1),
@@ -103,14 +88,13 @@ export type ReferralContractHistoryRecord = z.infer<
   typeof referralContractHistoryRecordSchema
 >;
 
-export const referralContractRuleSchema = z.object({
+const referralContractRuleSchema = z.object({
   body: z.string().min(1),
   id: z.string().min(1),
   title: z.string().min(1),
 });
-export type ReferralContractRule = z.infer<typeof referralContractRuleSchema>;
 
-export const referralContractOverviewSchema = z.object({
+const referralContractOverviewSchema = z.object({
   appliedReferralCode: z.string().min(1).nullable().default(null),
   history: referralContractHistoryRecordSchema.array(),
   ownReferralCode: z.string().min(1),
@@ -132,7 +116,7 @@ const referralInviteAttributionStatusSchema = z.enum([
   'expired',
 ]);
 
-export const referralInviteAttributionSchema = z.object({
+const referralInviteAttributionSchema = z.object({
   attributionStatus: referralInviteAttributionStatusSchema,
   campaignLabel: z.string().min(1).nullable().default(null),
   code: z.string().min(1),
@@ -151,7 +135,7 @@ const referralCodeValidationOutcomeSchema = z.enum([
   'valid',
 ]);
 
-export const referralCodeValidationContractSchema = z.object({
+const referralCodeValidationContractSchema = z.object({
   campaignLabel: z.string().min(1).nullable().default(null),
   code: z.string().min(1),
   inviterDisplayName: z.string().min(1).nullable().default(null),

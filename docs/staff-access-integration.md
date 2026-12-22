@@ -1,0 +1,24 @@
+# Staff management and email access
+
+M05 development uses the existing Admin identity/session collections and theme. Staff management remains backend-only. The Admin sign-in page only gains password recovery and the activation/reset password form needed by recipients.
+
+Super Admins use `GET /api/v1/admin/staff?cursor=...` (30 records), `POST /api/v1/admin/staff` (`email`, `name`, assigned `role`), `PATCH /api/v1/admin/staff/:id` (`expectedRevision` and `name`, `role` or `isActive`) and `POST /api/v1/admin/staff/:id/access-link` (`expectedRevision`). Public fields exclude passwords and access tokens. Each mutation verifies persisted Super Admin/session authority, checks the displayed revision and commits its audit with the account change. Self-deactivation/demotion and removal of the last active Super Admin are blocked; competing changes serialize through the actor and target account writes. Changes revoke target sessions and outstanding access links. Reactivating a cancelled invitation permits a new invitation but keeps the account inactive until the recipient chooses a password.
+
+New accounts have no usable default password. The activation link expires after 24 hours; reset links expire after 30 minutes. Only a SHA-256 hash of the random 256-bit token is stored. Links are single-use, bound to the account revision and purpose, checked inside the password transaction, and invalidated by later links or staff changes. Passwords require at least 15 characters and at most 72 UTF-8 bytes and are hashed with bcrypt cost 12. Successful activation/reset clears all existing sessions; sign-in fences the original password and role before creating a session, preventing an old password from winning a reset race.
+
+`POST /api/v1/auth/admin/access/request` accepts an email and returns the same acknowledgement for unknown, inactive and eligible accounts. Per-account/IP Redis limits, a one-minute per-account issuance cooldown and a 250 ms minimum response duration apply. Mail dispatch is bounded and asynchronous for public requests. `POST /api/v1/auth/admin/access/complete` accepts only `token`, `purpose` (`ACTIVATE` or `RESET`) and `password`; it has separate hashed-token/IP limits. Redis outages fail closed. Public issuance audits explicitly identify `PUBLIC_REQUEST`; successful email-proof changes identify `ACCESS_LINK`, so these are not represented as an authenticated management action.
+
+Configure these server variables through the approved environment, not in source:
+
+- `SENDGRID_API_KEY`: a SendGrid key authorized for Mail Send.
+- `SENDGRID_FROM_EMAIL`: the approved, verified sender address.
+- `SENDGRID_REGION`: `global` (default) or `eu` for an approved regional account.
+- `ADMIN_STAFF_ACCESS_URL`: the approved Admin application URL, HTTPS in production, without query, fragment or embedded credentials. Loopback HTTP is supported only outside production.
+
+The transport follows the [official SendGrid Mail Send contract](https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send). Only HTTP 202 confirms provider acceptance; it does not confirm delivery. Click/open/subscription tracking is disabled. The link token is in a URL fragment, which the Admin entry gate reads into memory and removes from browser history; it is then submitted only in the no-store API request body. No token/password is persisted in browser storage, returned by management APIs, included in audit details or logged by this implementation. Password completion never signs the recipient in automatically.
+
+If mail acceptance is uncertain, management receives `email: UNCONFIRMED` with the saved staff identity. Refresh the account and request a new link after the cooldown. The original may already have arrived; issuing another invalidates it. If password completion acknowledgement is lost, try signing in with the new password or request another link. There is no automatic resend or password-change retry. An interrupted process between issuance and sending may require an explicit new link; plaintext tokens are deliberately not retained for background replay.
+
+Before production startup, provision the additive non-unique `admin_staff_email_lookup` index `{ email: 1, _id: 1 }` with English strength-2 collation, plus `StaffAccessLink`'s unique `tokenHash_1` and `expiresAt` TTL index (zero seconds). Existing case-sensitive unique email indexes remain; ambiguous historical email ownership is held rather than silently merged. Schema declarations and owned disposable tests provision these locally. Production provisioning, sender/domain setup, credentials and real email delivery have not been performed.
+
+See [the development evidence](evidence/dev-qa/development-2026-12-05-progress.md). Provider/native/release acceptance and production operations remain outside the current development goal.

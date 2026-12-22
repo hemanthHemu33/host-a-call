@@ -31,8 +31,7 @@ export type CustomerMatchTag =
   | 'time-pass';
 export type HostVoiceVerificationStatus =
   'not-started' | 'pending' | 'verified';
-export type HostKycDocumentType =
-  'aadhaar' | 'driving-licence' | 'pan' | 'passport';
+type HostKycDocumentType = 'aadhaar' | 'driving-licence' | 'pan' | 'passport';
 
 export type CustomerOnboardingImageDraft = {
   cropLabel: string;
@@ -41,7 +40,7 @@ export type CustomerOnboardingImageDraft = {
   sourceName: string;
 };
 
-export type CustomerOnboardingLocationDraft = {
+type CustomerOnboardingLocationDraft = {
   accuracyMeters: number | null;
   latitude: number | null;
   longitude: number | null;
@@ -70,6 +69,7 @@ export type CustomerOnboardingDraft = {
   matchTags: CustomerMatchTag[];
   profileImage: CustomerOnboardingImageDraft | null;
   primaryLanguage: Language | null;
+  referralCode: string | null;
   microphoneEducationSeen: boolean;
   notificationRequestedAtIso: string | null;
   notificationsPermission: CustomerPermissionStatus;
@@ -111,7 +111,7 @@ const customerPermissionStatusSchema = z.enum([
   'not-now',
   'unknown',
 ]);
-export const customerOnboardingStepSchema = z.enum([
+const customerOnboardingStepSchema = z.enum([
   'hostAgreement',
   'hostApproval',
   'kycVerification',
@@ -121,19 +121,19 @@ export const customerOnboardingStepSchema = z.enum([
   'profile',
   'voiceVerification',
 ]);
-export const hostKycDocumentTypeSchema = z.enum([
+const hostKycDocumentTypeSchema = z.enum([
   'aadhaar',
   'driving-licence',
   'pan',
   'passport',
 ]);
-export const customerGenderSchema = z.enum([
+const customerGenderSchema = z.enum([
   'man',
   'non-binary',
   'prefer-not-to-say',
   'woman',
 ]);
-export const customerMatchTagSchema = z.enum([
+const customerMatchTagSchema = z.enum([
   'advice',
   'emotional-support',
   'friendship',
@@ -143,13 +143,13 @@ export const customerMatchTagSchema = z.enum([
   'relationship',
   'time-pass',
 ]);
-export const customerOnboardingImageDraftSchema = z.object({
+const customerOnboardingImageDraftSchema = z.object({
   cropLabel: z.string().min(1),
   localUri: z.string().min(1),
   previewUri: z.string().min(1),
   sourceName: z.string().min(1),
 });
-export const customerOnboardingLocationDraftSchema = z.object({
+const customerOnboardingLocationDraftSchema = z.object({
   accuracyMeters: z.number().nullable(),
   latitude: z.number().nullable(),
   longitude: z.number().nullable(),
@@ -157,7 +157,7 @@ export const customerOnboardingLocationDraftSchema = z.object({
   requestedAtIso: z.iso.datetime().nullable(),
   status: customerPermissionStatusSchema,
 });
-export const hostVoiceVerificationStatusSchema = z.enum([
+const hostVoiceVerificationStatusSchema = z.enum([
   'not-started',
   'pending',
   'verified',
@@ -191,13 +191,14 @@ export const initialCustomerOnboardingDraft = {
   matchTags: [] as CustomerMatchTag[],
   profileImage: null,
   primaryLanguage: null,
+  referralCode: null,
   microphoneEducationSeen: false,
   notificationRequestedAtIso: null,
   notificationsPermission: 'unknown',
   secondaryLanguage: null,
 } as const satisfies CustomerOnboardingDraft;
 
-export const customerOnboardingDraftSchema = z.object({
+const customerOnboardingDraftSchema = z.object({
   cameraEducationSeen: z.boolean(),
   completedAtIso: z.iso.datetime().nullable(),
   currentStep: customerOnboardingStepSchema,
@@ -208,7 +209,7 @@ export const customerOnboardingDraftSchema = z.object({
   hostApplicationSubmittedAtIso: z.iso.datetime().nullable(),
   hostKycDocumentType: hostKycDocumentTypeSchema.nullable().default(null),
   hostKycSubmittedAtIso: z.iso.datetime().nullable().default(null),
-  hostVoiceIntroUrl: z.string().url().nullable().default(null),
+  hostVoiceIntroUrl: z.url().nullable().default(null),
   hostVoiceVerificationDurationSeconds: z
     .number()
     .int()
@@ -225,6 +226,7 @@ export const customerOnboardingDraftSchema = z.object({
   matchTags: z.array(customerMatchTagSchema).max(4),
   profileImage: customerOnboardingImageDraftSchema.nullable(),
   primaryLanguage: languageSchema.nullable(),
+  referralCode: z.string().nullable().default(null),
   microphoneEducationSeen: z.boolean(),
   notificationRequestedAtIso: z.iso.datetime().nullable(),
   notificationsPermission: customerPermissionStatusSchema,
@@ -374,12 +376,15 @@ export const useAuthStore = create<AuthStoreState>((set) => ({
     set((state) => ({
       ...state,
       accountStatus: 'active',
-      ageGateStatus: 'confirmed',
+      ageGateStatus:
+        state.sessionId === sessionId ? state.ageGateStatus : 'unknown',
       customerOnboarding:
         role === 'customer'
           ? (customerRouteTarget ?? 'home') === 'onboarding'
             ? {
-                ...state.customerOnboarding,
+                ...(state.sessionId === sessionId
+                  ? state.customerOnboarding
+                  : initialCustomerOnboardingDraft),
                 completedAtIso: null,
               }
             : { ...initialCustomerOnboardingDraft }

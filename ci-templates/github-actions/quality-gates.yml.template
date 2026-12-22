@@ -1,0 +1,39 @@
+name: Quality gates
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main # Change to the repository's protected default/release branches.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-gates-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Repository verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run repository CI entrypoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/ci.sh ]]; then
+            bash scripts/ci.sh
+          elif [[ -f scripts/ci.ps1 ]]; then
+            pwsh -NoLogo -NoProfile -File scripts/ci.ps1
+          else
+            echo "Missing scripts/ci.sh or scripts/ci.ps1. Configure a real repository CI entrypoint; refusing to report an empty quality gate as green." >&2
+            exit 1
+          fi

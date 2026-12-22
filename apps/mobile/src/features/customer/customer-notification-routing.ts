@@ -2,31 +2,34 @@ import { useEffect, useRef } from 'react';
 import { useRouter } from 'expo-router';
 
 import { runAfterInitialRender } from '@/utils/defer';
+import { pushAppRoute } from '@/navigation/typed-navigation';
+import { useAuthStore } from '@/store/auth.store';
 
 import { customerNotificationNativeBridge } from './customer-account.native';
 
-type RouterController = {
-  push: ReturnType<typeof useRouter>['push'];
-};
-
-type RouteTarget =
-  | string
-  | {
-      params?: Record<string, string>;
-      pathname: string;
-    };
-
-const pushRoute = (router: RouterController, route: RouteTarget) => {
-  router.push(route);
-};
-
 export const useCustomerNotificationRoutingBoundary = () => {
   const router = useRouter();
-  const lastHandledRef = useRef<string | null>(null);
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  const lastHandledRef = useRef<{ link: string; at: number } | null>(null);
 
   useEffect(() => {
+    if (sessionId === null) return;
     let active = true;
     let unsubscribe: () => void = () => undefined;
+    const canOpen = (deepLink: string) =>
+      deepLink !== '/call/incoming' || role === 'host';
+    const open = (deepLink: string) => {
+      if (!canOpen(deepLink)) return;
+      const previous = lastHandledRef.current;
+      if (
+        previous?.link === deepLink &&
+        (deepLink !== '/call/incoming' || Date.now() - previous.at < 1_000)
+      )
+        return;
+      lastHandledRef.current = { link: deepLink, at: Date.now() };
+      pushAppRoute(router, deepLink);
+    };
 
     const task = runAfterInitialRender(() => {
       if (!active) {
@@ -36,27 +39,11 @@ export const useCustomerNotificationRoutingBoundary = () => {
       customerNotificationNativeBridge
         .getInitialDeepLink()
         .then((deepLink) => {
-          if (
-            active &&
-            deepLink !== null &&
-            deepLink !== lastHandledRef.current
-          ) {
-            lastHandledRef.current = deepLink;
-            pushRoute(router, deepLink);
-          }
+          if (active && deepLink !== null) open(deepLink);
         })
         .catch(() => undefined);
 
-      unsubscribe = customerNotificationNativeBridge.subscribeToDeepLinks(
-        (deepLink) => {
-          if (deepLink === lastHandledRef.current) {
-            return;
-          }
-
-          lastHandledRef.current = deepLink;
-          pushRoute(router, deepLink);
-        },
-      );
+      unsubscribe = customerNotificationNativeBridge.subscribeToDeepLinks(open);
     });
 
     return () => {
@@ -64,5 +51,5 @@ export const useCustomerNotificationRoutingBoundary = () => {
       task.cancel();
       unsubscribe();
     };
-  }, [router]);
+  }, [role, router, sessionId]);
 };

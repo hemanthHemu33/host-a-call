@@ -13,17 +13,113 @@ import {
   completeAuthSession,
   completeHostApplicationNavigation,
   consumePendingDestination,
+  hydrateNavigationAuth,
   lockNavigationTarget,
   releaseNavigationTarget,
   resetNavigationSnapshot,
   resolveNavigationDecision,
   setNavigationSnapshot,
 } from './navigation-store';
-import { appRoutes } from './routes';
+import { appRoutes, getRouteDefinition } from './routes';
 
 const bootedApp = { ...initialAppStore, bootstrapState: 'signed-out' as const };
 
 describe('mobile navigation guards', () => {
+  it('keeps public referral ingress available during startup', () => {
+    resetNavigationSnapshot();
+    expect(resolveNavigationDecision('/referral/TEST-CODE').kind).toBe('allow');
+    resetNavigationSnapshot();
+  });
+  it('validates a cold-start session before restoring a protected deep link', () => {
+    resetNavigationSnapshot();
+    expect(
+      resolveNavigationDecision(appRoutes.customerSupport.path),
+    ).toMatchObject({
+      reason: 'bootstrap-required',
+      redirectTo: appRoutes.bootstrap.path,
+    });
+    const verified = {
+      ...getAuthSnapshot(),
+      accountStatus: 'active' as const,
+      role: 'customer' as const,
+      customerRouteTarget: 'home' as const,
+      phoneNumber: '+919876543210',
+      sessionId: 'verified-caller',
+    };
+    const restored = hydrateNavigationAuth(verified);
+    expect(restored.lastSafeRoute).toBe(appRoutes.customerSupport.path);
+    expect(resolveNavigationDecision(restored.lastSafeRoute).kind).toBe(
+      'allow',
+    );
+    resetNavigationSnapshot();
+  });
+
+  it('keeps a cold protected destination while an invalid session returns to sign-in', () => {
+    resetNavigationSnapshot();
+    resolveNavigationDecision(appRoutes.customerSupport.path);
+    hydrateNavigationAuth(getAuthSnapshot());
+    expect(
+      completeAuthSession({
+        phoneNumber: '+919876543210',
+        role: 'customer',
+        customerRouteTarget: 'home',
+        sessionId: 'new-session',
+      }),
+    ).toBe(appRoutes.customerSupport.path);
+    resetNavigationSnapshot();
+  });
+  it('hydrates the account store together with the verified navigation snapshot', () => {
+    resetNavigationSnapshot();
+    const verified = {
+      ...getAuthSnapshot(),
+      accountStatus: 'active' as const,
+      role: 'host' as const,
+      phoneNumber: '+919876543210',
+      sessionId: 'verified-host',
+    };
+    hydrateNavigationAuth(verified);
+    expect(getAuthSnapshot()).toEqual(verified);
+    expect(resolveNavigationDecision(appRoutes.hostDashboard.path).kind).toBe(
+      'allow',
+    );
+    resetNavigationSnapshot();
+  });
+  it('recognizes a concrete dynamic route without accepting extra segments', () => {
+    expect(getRouteDefinition('/link/support-ticket/ticket-1')?.id).toBe(
+      'linkSupportTicket',
+    );
+    expect(
+      getRouteDefinition('/link/support-ticket/ticket-1/extra'),
+    ).toBeUndefined();
+  });
+
+  it('recognizes the Host withdrawal detail route', () => {
+    expect(getRouteDefinition('/(host)/withdrawals/p_1')?.id).toBe(
+      'hostWithdrawalDetail',
+    );
+    expect(getRouteDefinition('/(host)/withdrawals/p_1/extra')).toBeUndefined();
+  });
+
+  it('applies customer access rules to a concrete call detail route', () => {
+    const decision = resolveNavigationDecision('/(customer)/calls/call-1', {
+      app: bootedApp,
+      auth: {
+        accountStatus: 'active',
+        ageGateStatus: 'confirmed',
+        customerOnboarding: { ...initialCustomerOnboardingDraft },
+        customerRouteTarget: null,
+        phoneNumber: '+919000000009',
+        role: 'host',
+        sessionId: 'session_host',
+      },
+      lastSafeRoute: appRoutes.hostDashboard.path,
+      pendingDestination: null,
+    });
+    expect(decision).toMatchObject({
+      kind: 'redirect',
+      reason: 'role-mismatch',
+    });
+  });
   it('routes signed-out users directly to login without age confirmation', () => {
     resetNavigationSnapshot();
 
@@ -78,6 +174,32 @@ describe('mobile navigation guards', () => {
       reason: 'role-mismatch',
       redirectTo: appRoutes.hostDashboard.path,
     });
+  });
+
+  it('keeps Host Settings account routes inaccessible to callers', () => {
+    for (const path of [
+      appRoutes.hostSupport.path,
+      appRoutes.hostDeleteAccount.path,
+    ]) {
+      const decision = resolveNavigationDecision(path, {
+        app: bootedApp,
+        auth: {
+          accountStatus: 'active',
+          ageGateStatus: 'confirmed',
+          customerOnboarding: { ...initialCustomerOnboardingDraft },
+          customerRouteTarget: 'home',
+          phoneNumber: '+919000000001',
+          role: 'customer',
+          sessionId: 'session_customer',
+        },
+        lastSafeRoute: appRoutes.customerHome.path,
+        pendingDestination: null,
+      });
+      expect(decision).toMatchObject({
+        kind: 'redirect',
+        reason: 'role-mismatch',
+      });
+    }
   });
 
   it('blocks internal QA and gallery routes in production', () => {
@@ -140,7 +262,7 @@ describe('mobile navigation guards', () => {
     expect(resolveNavigationDecision(restoreTo).kind).toBe('allow');
     expect(getAuthSnapshot()).toEqual({
       accountStatus: 'active',
-      ageGateStatus: 'confirmed',
+      ageGateStatus: 'unknown',
       customerOnboarding: { ...initialCustomerOnboardingDraft },
       customerRouteTarget: 'home',
       phoneNumber: '+919000000001',
@@ -194,7 +316,7 @@ describe('mobile navigation guards', () => {
     expect(clearNavigationSession()).toBe(appRoutes.authLogin.path);
     expect(getAuthSnapshot()).toEqual({
       accountStatus: null,
-      ageGateStatus: 'confirmed',
+      ageGateStatus: 'unknown',
       customerOnboarding: { ...initialCustomerOnboardingDraft },
       customerRouteTarget: null,
       phoneNumber: null,

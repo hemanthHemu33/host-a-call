@@ -1,0 +1,26 @@
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+# Copy this file to scripts/ci.ps1 and replace the examples with commands
+# that are valid for THIS repository. Keep this script fail-fast.
+
+git diff --check
+if ($LASTEXITCODE -ne 0) { throw 'git diff --check failed' }
+
+# Examples only — uncomment/adapt based on detected project manifests:
+# npm ci
+# if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+# npm run lint
+# if ($LASTEXITCODE -ne 0) { throw 'lint failed' }
+# npm run typecheck
+# if ($LASTEXITCODE -ne 0) { throw 'typecheck failed' }
+# npm test
+# if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
+# npm run build
+# if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+# python -m pytest
+# if ($LASTEXITCODE -ne 0) { throw 'pytest failed' }
+# dotnet test --configuration Release
+# if ($LASTEXITCODE -ne 0) { throw 'dotnet test failed' }
+
+throw "Configure scripts/ci.ps1 with the actual repository verification commands."

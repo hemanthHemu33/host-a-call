@@ -1,3 +1,3 @@
-import { HostIncomingCallScreen } from '@/features/calls/HostCallScreens';
+import { LiveHostIncomingCallScreen } from '@/features/calls/LiveVoiceScreens';
 
-export default HostIncomingCallScreen;
+export default LiveHostIncomingCallScreen;

@@ -1,4 +1,4 @@
-export { MotionProvider, useHaptics, useMotion } from './MotionProvider';
+export { useHaptics, useMotion } from './MotionProvider';
 export type { MotionPreference } from './types';
 export {
   createHorizontalSwipeGesture,

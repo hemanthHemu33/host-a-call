@@ -3,9 +3,9 @@ import {
   completeCustomerOnboardingState,
   completeHostApplicationState,
   initialAuthStore,
+  hydrateAuthStore,
   resetAuthStore,
   setAuthAccountStatus,
-  setAuthAgeGateStatus,
   setAuthSession,
   type AuthSessionInput,
   type AuthStoreSnapshot,
@@ -139,7 +139,6 @@ const defaultRouteForAuth = (auth: AuthStoreSnapshot): AppRoutePath => {
 const defaultSnapshot: NavigationSnapshot = {
   app: {
     ...initialAppStore,
-    bootstrapState: 'signed-out',
   },
   auth: initialAuthStore,
   lastSafeRoute: appRoutes.index.path,
@@ -214,8 +213,11 @@ export const resolveNavigationDecision = (
 
   if (
     current.app.bootstrapState === 'bootstrapping' &&
-    route.id !== 'bootstrap'
+    route.access.kind !== 'public'
   ) {
+    if (route.allowLoggedOutDeepLink) {
+      snapshot = { ...current, pendingDestination: route.path };
+    }
     return {
       kind: 'redirect',
       reason: 'bootstrap-required',
@@ -326,12 +328,28 @@ export const consumePendingDestination = () => {
 };
 
 export const hydrateNavigationAuth = (auth: AuthStoreSnapshot) => {
-  snapshot = {
+  hydrateAuthStore(auth);
+  const active = isActiveSession(auth);
+  const pendingDestination = snapshot.pendingDestination;
+  const next: NavigationSnapshot = {
     ...snapshot,
+    app: {
+      ...snapshot.app,
+      bootstrapState: active ? 'signed-in' : 'signed-out',
+    },
     auth,
     lastSafeRoute: defaultRouteForAuth(auth),
-    pendingDestination: null,
+    pendingDestination: active ? null : pendingDestination,
   };
+  if (
+    active &&
+    pendingDestination !== null &&
+    (auth.role !== 'customer' || auth.customerRouteTarget !== 'onboarding')
+  ) {
+    const decision = resolveNavigationDecision(pendingDestination, next);
+    if (decision.kind === 'allow') next.lastSafeRoute = pendingDestination;
+  }
+  snapshot = next;
 
   return snapshot;
 };
@@ -341,6 +359,7 @@ export const completeAuthSession = (input: AuthSessionInput): AppRoutePath => {
   const pendingDestination = snapshot.pendingDestination;
   const authenticatedSnapshot: NavigationSnapshot = {
     ...snapshot,
+    app: { ...snapshot.app, bootstrapState: 'signed-in' },
     auth,
     pendingDestination: null,
   };
@@ -388,34 +407,7 @@ export const completeAccountStatus = (input: {
 
   snapshot = {
     ...snapshot,
-    auth,
-    lastSafeRoute: restoreTo,
-    pendingDestination: null,
-  };
-
-  return restoreTo;
-};
-
-export const setUnderageNavigationState = (): AppRoutePath => {
-  const auth = setAuthAgeGateStatus('underage-blocked');
-  const restoreTo = defaultRouteForAuth(auth);
-
-  snapshot = {
-    ...snapshot,
-    auth,
-    lastSafeRoute: restoreTo,
-    pendingDestination: null,
-  };
-
-  return restoreTo;
-};
-
-export const setConfirmedAgeNavigationState = (): AppRoutePath => {
-  const auth = setAuthAgeGateStatus('confirmed');
-  const restoreTo = defaultRouteForAuth(auth);
-
-  snapshot = {
-    ...snapshot,
+    app: { ...snapshot.app, bootstrapState: 'signed-out' },
     auth,
     lastSafeRoute: restoreTo,
     pendingDestination: null,
@@ -434,6 +426,7 @@ export const clearNavigationSession = (): AppRoutePath => {
 
   snapshot = {
     ...snapshot,
+    app: { ...snapshot.app, bootstrapState: 'signed-out' },
     auth,
     lastSafeRoute: restoreTo,
     pendingDestination: null,

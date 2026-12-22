@@ -1,19 +1,28 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { languageSchema, type Customer } from '@connecto/domain';
 
 import {
   mobileDataIds,
   useCustomerProfileQuery,
 } from '@/features/data/mobileDataHooks';
+import { mobileRuntimeConfig } from '@/config/runtime';
+import { useAuthStore } from '@/store/auth.store';
+import { getSamvadCallerProfile } from '@/features/auth/samvad-auth.api';
+import { requestProfileForAccount } from '@/features/auth/profile-request';
 
 import { customerAccountAdapter } from './customer-account.adapters';
+import { getSupportTickets, getSupportTicket } from './support.api';
 import {
-  defaultCustomerSupportDraft,
   type CustomerNotificationCategory,
-  type CustomerSupportDraft,
   type NotificationPreferences,
 } from './customer-account.models';
 
-export const customerAccountQueryKeys = {
+const customerAccountQueryKeys = {
   blockedHosts: (customerId: string) =>
     ['customer-account', 'blocked-hosts', customerId] as const,
   deleteAccount: (customerId: string) =>
@@ -26,11 +35,18 @@ export const customerAccountQueryKeys = {
     ['customer-account', 'reports', customerId] as const,
   supportDraft: (customerId: string) =>
     ['customer-account', 'support-draft', customerId] as const,
-  supportTicket: (ticketId: string) =>
-    ['customer-account', 'support-ticket', ticketId] as const,
+  supportTicket: (customerId: string, ticketId: string) =>
+    ['customer-account', 'support-ticket', customerId, ticketId] as const,
   supportTickets: (customerId: string) =>
     ['customer-account', 'support-tickets', customerId] as const,
 } as const;
+
+const useSupportCustomerId = () => {
+  const sessionId = useAuthStore((state) => state.sessionId);
+  return mobileRuntimeConfig.providerMode === 'mock'
+    ? mobileDataIds.customerId
+    : sessionId;
+};
 
 export const invalidateCustomerAccountQueries = async (
   queryClient: ReturnType<typeof useQueryClient>,
@@ -65,7 +81,9 @@ export const invalidateCustomerAccountQueries = async (
       ? []
       : [
           queryClient.invalidateQueries({
-            queryKey: [...customerAccountQueryKeys.supportTicket(ticketId)],
+            queryKey: [
+              ...customerAccountQueryKeys.supportTicket(customerId, ticketId),
+            ],
           }),
         ]),
   ]);
@@ -75,6 +93,7 @@ export const useCustomerNotificationFeedQuery = (
   customerId: string = mobileDataIds.customerId,
 ) =>
   useQuery({
+    enabled: mobileRuntimeConfig.providerMode === 'mock',
     queryFn: () => customerAccountAdapter.listNotifications(customerId),
     queryKey: customerAccountQueryKeys.notifications(customerId),
   });
@@ -83,58 +102,70 @@ export const useCustomerNotificationPreferencesQuery = (
   customerId: string = mobileDataIds.customerId,
 ) =>
   useQuery({
+    enabled: mobileRuntimeConfig.providerMode === 'mock',
     queryFn: () =>
       customerAccountAdapter.getNotificationPreferences(customerId),
     queryKey: customerAccountQueryKeys.notificationPreferences(customerId),
   });
 
-export const useCustomerSupportTicketsQuery = (
-  customerId: string = mobileDataIds.customerId,
-) =>
-  useQuery({
-    queryFn: () => customerAccountAdapter.listSupportTickets(customerId),
-    queryKey: customerAccountQueryKeys.supportTickets(customerId),
+export const useCustomerSupportTicketsQuery = () => {
+  const customerId = useSupportCustomerId();
+  return useInfiniteQuery({
+    enabled: customerId !== null,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => {
+      if (customerId === null)
+        throw new Error('Sign in to view support tickets.');
+      return mobileRuntimeConfig.providerMode === 'mock'
+        ? {
+            items: await customerAccountAdapter.listSupportTickets(customerId),
+            nextCursor: null,
+          }
+        : getSupportTickets(pageParam, signal);
+    },
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    queryKey: customerAccountQueryKeys.supportTickets(
+      customerId ?? 'signed-out',
+    ),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+    select: (data) => data.pages.flatMap((page) => page.items),
   });
+};
 
-export const useCustomerSupportTicketQuery = (ticketId: string | null) =>
-  useQuery({
-    enabled: ticketId !== null,
-    queryFn: () =>
+export const useCustomerSupportTicketQuery = (ticketId: string | null) => {
+  const customerId = useSupportCustomerId();
+  return useQuery({
+    enabled: ticketId !== null && customerId !== null,
+    queryFn: ({ signal }) =>
       ticketId === null
         ? Promise.resolve(null)
-        : customerAccountAdapter.getSupportTicket(ticketId),
-    queryKey:
-      ticketId === null
-        ? ['customer-account', 'support-ticket', 'missing']
-        : customerAccountQueryKeys.supportTicket(ticketId),
+        : mobileRuntimeConfig.providerMode === 'mock'
+          ? customerAccountAdapter.getSupportTicket(ticketId)
+          : getSupportTicket(ticketId, signal),
+    queryKey: customerAccountQueryKeys.supportTicket(
+      customerId ?? 'signed-out',
+      ticketId ?? 'missing',
+    ),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+    refetchInterval: (query) =>
+      query.state.data?.status === 'closed' ? false : 30_000,
   });
+};
 
-export const useCustomerSupportDraftQuery = (
-  customerId: string = mobileDataIds.customerId,
-) =>
-  useQuery({
-    queryFn: async () =>
-      customerAccountAdapter.getSupportDraft(customerId).catch(() => {
-        return defaultCustomerSupportDraft;
-      }),
-    queryKey: customerAccountQueryKeys.supportDraft(customerId),
+export const useCustomerSupportDraftQuery = () => {
+  const customerId = useSupportCustomerId();
+  return useQuery({
+    enabled: customerId !== null,
+    queryFn: () => {
+      if (customerId === null)
+        throw new Error('Sign in to view your support draft.');
+      return customerAccountAdapter.getSupportDraft(customerId);
+    },
+    queryKey: customerAccountQueryKeys.supportDraft(customerId ?? 'signed-out'),
   });
-
-export const useBlockedHostsQuery = (
-  customerId: string = mobileDataIds.customerId,
-) =>
-  useQuery({
-    queryFn: () => customerAccountAdapter.listBlockedHosts(customerId),
-    queryKey: customerAccountQueryKeys.blockedHosts(customerId),
-  });
-
-export const useCustomerReportHistoryQuery = (
-  customerId: string = mobileDataIds.customerId,
-) =>
-  useQuery({
-    queryFn: () => customerAccountAdapter.listReports(customerId),
-    queryKey: customerAccountQueryKeys.reports(customerId),
-  });
+};
 
 export const useDeleteAccountStateQuery = (
   customerId: string = mobileDataIds.customerId,
@@ -142,6 +173,7 @@ export const useDeleteAccountStateQuery = (
   useQuery({
     queryFn: () => customerAccountAdapter.getDeleteAccountState(customerId),
     queryKey: customerAccountQueryKeys.deleteAccount(customerId),
+    refetchOnMount: 'always',
   });
 
 export const useMarkNotificationReadMutation = (
@@ -212,75 +244,28 @@ export const useTriggerLocalNotificationPreviewMutation = (
   });
 };
 
-export const useSaveSupportDraftMutation = (
-  customerId: string = mobileDataIds.customerId,
-) => {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (draft: CustomerSupportDraft) =>
-      customerAccountAdapter.saveSupportDraft(customerId, draft),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: [...customerAccountQueryKeys.supportDraft(customerId)],
-      });
-    },
-  });
-};
-
-export const useSubmitSupportTicketMutation = (
-  customerId: string = mobileDataIds.customerId,
-) => {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (draft: CustomerSupportDraft) =>
-      customerAccountAdapter.submitSupportTicket(customerId, draft),
-    onSuccess: async (ticket) => {
-      await invalidateCustomerAccountQueries(
-        queryClient,
-        customerId,
-        ticket.id,
-      );
-    },
-  });
-};
-
-export const useCreateSupportAttachmentMutation = (
-  customerId: string = mobileDataIds.customerId,
-) =>
-  useMutation({
-    mutationFn: (input?: { linkedCallId?: string | null }) =>
-      customerAccountAdapter.createSupportAttachment({
-        customerId,
-        ...(input?.linkedCallId === undefined
-          ? {}
-          : { linkedCallId: input.linkedCallId }),
-      }),
-  });
-
-export const useUnblockHostMutation = (
-  customerId: string = mobileDataIds.customerId,
-) => {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (hostId: string) =>
-      customerAccountAdapter.unblockHost({ customerId, hostId }),
-    onSuccess: async () => {
-      await invalidateCustomerAccountQueries(queryClient, customerId);
-    },
-  });
-};
-
 export const useRequestDeleteAccountMutation = (
   customerId: string = mobileDataIds.customerId,
+  onDeleted?: () => Promise<void>,
 ) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: () => customerAccountAdapter.requestDeleteAccount(customerId),
-    onSuccess: async () => {
+    mutationFn: (balances: {
+      cashPaise: number;
+      promotionalPaise: number;
+      pendingCashRestorationPaise?: number;
+    }) => customerAccountAdapter.requestDeleteAccount(customerId, balances),
+    onSuccess: async (result) => {
+      if ('deleted' in result) {
+        await onDeleted?.();
+        return;
+      }
+      await queryClient.invalidateQueries({
+        queryKey: [...customerAccountQueryKeys.deleteAccount(customerId)],
+      });
+    },
+    onError: async () => {
       await queryClient.invalidateQueries({
         queryKey: [...customerAccountQueryKeys.deleteAccount(customerId)],
       });
@@ -288,4 +273,49 @@ export const useRequestDeleteAccountMutation = (
   });
 };
 
-export const useCustomerProfileSettingsQuery = () => useCustomerProfileQuery();
+export const callerProfileKey = (sessionId: string | null) =>
+  ['caller', 'profile', sessionId ?? 'signed-out'] as const;
+
+export const useCustomerProfileSettingsQuery = () => {
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  const liveQuery = useQuery({
+    enabled:
+      mobileRuntimeConfig.providerMode !== 'mock' &&
+      sessionId !== null &&
+      role === 'customer',
+    queryKey: callerProfileKey(sessionId),
+    queryFn: async ({ signal }): Promise<Customer> => {
+      const result = await requestProfileForAccount(
+        sessionId,
+        'customer',
+        (token, requestSignal) => getSamvadCallerProfile(token, requestSignal),
+        signal,
+      );
+      if (result.user.id !== sessionId)
+        throw new Error('Your account changed. Reopen Profile.');
+      return {
+        id: result.user.id,
+        displayName: result.profile.displayName,
+        gender: result.profile.gender === 'MALE' ? 'man' : 'woman',
+        ageConfirmed: result.profile.ageConfirmed,
+        ...(result.profile.dateOfBirth && {
+          dateOfBirthIso: result.profile.dateOfBirth.slice(0, 10),
+        }),
+        preferredLanguages: result.profile.preferredLanguages.map((value) =>
+          languageSchema.parse(value),
+        ),
+        profileImageUri: result.profile.avatarUrl,
+        notificationPermission: 'unknown',
+        referralCode: '',
+        walletId: '',
+      };
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
+  const mockQuery = useCustomerProfileQuery(
+    mobileRuntimeConfig.providerMode === 'mock',
+  );
+  return mobileRuntimeConfig.providerMode === 'mock' ? mockQuery : liveQuery;
+};

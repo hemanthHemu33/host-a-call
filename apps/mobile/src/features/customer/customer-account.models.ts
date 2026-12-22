@@ -1,26 +1,29 @@
 import { z } from 'zod';
 
 import {
-  customerGenderSchema,
-  languageSchema,
+  type customerGenderSchema,
+  type Language,
   type Money,
-  type Report,
 } from '@connecto/domain';
 
 import { appRoutes } from '@/navigation/routes';
+import type { AppNavigationTarget } from '@/navigation/typed-navigation';
 
-export const customerNotificationCategorySchema = z.enum([
+const customerNotificationCategorySchema = z.enum([
   'payment',
   'call',
   'safety',
   'referral',
   'support',
+  'platform',
+  'offers',
 ]);
 export type CustomerNotificationCategory = z.infer<
   typeof customerNotificationCategorySchema
 >;
 
-export const customerNotificationDestinationSchema = z.enum([
+const customerNotificationDestinationSchema = z.enum([
+  'home',
   'wallet',
   'calls',
   'profile',
@@ -30,11 +33,9 @@ export const customerNotificationDestinationSchema = z.enum([
   'privacy-safety',
   'report-history',
 ]);
-export type CustomerNotificationDestination = z.infer<
-  typeof customerNotificationDestinationSchema
->;
 
-export const customerNotificationTargetRouteIdSchema = z.enum([
+const customerNotificationTargetRouteIdSchema = z.enum([
+  'customerHome',
   'customerAddMoney',
   'customerCalls',
   'customerProfile',
@@ -44,9 +45,6 @@ export const customerNotificationTargetRouteIdSchema = z.enum([
   'customerPrivacySafety',
   'customerReportHistory',
 ]);
-export type CustomerNotificationTargetRouteId = z.infer<
-  typeof customerNotificationTargetRouteIdSchema
->;
 
 export const customerNotificationFeedItemSchema = z.object({
   body: z.string().min(1),
@@ -65,26 +63,30 @@ export type CustomerNotificationFeedItem = z.infer<
   typeof customerNotificationFeedItemSchema
 >;
 
-export const notificationPreferencesSchema = z.object({
+const notificationPreferencesSchema = z.object({
   call: z.boolean(),
   payment: z.boolean(),
   referral: z.boolean(),
   safety: z.boolean(),
   support: z.boolean(),
+  platform: z.boolean().default(true),
+  offers: z.boolean().default(false),
 });
 export type NotificationPreferences = z.infer<
   typeof notificationPreferencesSchema
 >;
 
-export const defaultNotificationPreferences: NotificationPreferences = {
+const defaultNotificationPreferences: NotificationPreferences = {
   call: true,
   payment: true,
   referral: true,
   safety: true,
   support: true,
+  platform: true,
+  offers: false,
 };
 
-export const customerSupportCategorySchema = z.enum([
+const customerSupportCategorySchema = z.enum([
   'account',
   'notifications',
   'payments',
@@ -95,15 +97,12 @@ export type CustomerSupportCategory = z.infer<
   typeof customerSupportCategorySchema
 >;
 
-export const customerSupportTicketStatusSchema = z.enum([
+const customerSupportTicketStatusSchema = z.enum([
   'closed',
   'open',
   'waiting-on-support',
   'waiting-on-user',
 ]);
-export type CustomerSupportTicketStatus = z.infer<
-  typeof customerSupportTicketStatusSchema
->;
 
 export const customerSupportAttachmentSchema = z.object({
   attachmentId: z.string().min(1),
@@ -122,10 +121,14 @@ export const customerSupportDraftSchema = z.object({
   attachments: customerSupportAttachmentSchema.array(),
   body: z.string(),
   category: customerSupportCategorySchema,
+  idempotencyKey: z.string().min(1).optional(),
   linkedCallId: z.string().min(1).nullable(),
   subject: z.string(),
 });
 export type CustomerSupportDraft = z.infer<typeof customerSupportDraftSchema>;
+
+export const createSupportRequestKey = () =>
+  `support:${String(Date.now())}:${Math.random().toString(36).slice(2)}`;
 
 export const defaultCustomerSupportDraft: CustomerSupportDraft = {
   attachments: [],
@@ -133,6 +136,33 @@ export const defaultCustomerSupportDraft: CustomerSupportDraft = {
   category: 'technical',
   linkedCallId: null,
   subject: '',
+};
+
+export const prepareLinkedSupportDraft = (
+  saved: CustomerSupportDraft,
+  linkedCallId: string | null,
+  issue: string | undefined,
+): CustomerSupportDraft => {
+  if (linkedCallId === null) return saved;
+  const suggestedSubject =
+    issue === 'call-dropped'
+      ? 'Call dropped'
+      : issue === 'technical-issue'
+        ? 'Technical issue during call'
+        : '';
+  if (linkedCallId === saved.linkedCallId) {
+    return {
+      ...saved,
+      category: 'technical',
+      subject: saved.subject || suggestedSubject,
+    };
+  }
+  return {
+    ...defaultCustomerSupportDraft,
+    linkedCallId,
+    subject: suggestedSubject,
+    idempotencyKey: createSupportRequestKey(),
+  };
 };
 
 export const customerSupportTicketSchema = z.object({
@@ -143,6 +173,7 @@ export const customerSupportTicketSchema = z.object({
   id: z.string().min(1),
   linkedCallId: z.string().min(1).nullable(),
   requesterId: z.string().min(1),
+  resolution: z.string().nullable().optional(),
   source: z.enum(['account', 'post-call']),
   status: customerSupportTicketStatusSchema,
   subject: z.string().min(1),
@@ -151,41 +182,44 @@ export const customerSupportTicketSchema = z.object({
 });
 export type CustomerSupportTicket = z.infer<typeof customerSupportTicketSchema>;
 
-export const blockedHostSummarySchema = z.object({
-  availability: z.string().min(1),
-  displayName: z.string().min(1),
-  hostId: z.string().min(1),
-  language: languageSchema,
-  rank: z.enum(['bronze', 'silver', 'gold', 'platinum', 'diamond']),
-});
-export type BlockedHostSummary = z.infer<typeof blockedHostSummarySchema>;
+export type BlockedHostSummary = {
+  availability: string;
+  displayName: string;
+  hostId: string;
+  language: Language;
+  rank: 'bronze' | 'silver' | 'gold' | 'platinum' | 'diamond';
+};
 
-export const deleteAccountBlockReasonSchema = z.enum(['wallet-balance']);
-export type DeleteAccountBlockReason = z.infer<
-  typeof deleteAccountBlockReasonSchema
->;
+export type DeleteAccountBlockReason =
+  'wallet-balance' | 'active_call' | 'unsettled_call';
 
-export const deleteAccountRequestSchema = z.object({
+const deleteAccountRequestSchema = z.object({
   id: z.string().min(1),
   requestedAtIso: z.iso.datetime(),
   status: z.literal('pending'),
 });
 export type DeleteAccountRequest = z.infer<typeof deleteAccountRequestSchema>;
 
-export const deleteAccountStateSchema = z.discriminatedUnion('status', [
-  z.object({
-    status: z.literal('eligible'),
-  }),
-  z.object({
-    reasons: deleteAccountBlockReasonSchema.array().min(1),
-    status: z.literal('blocked'),
-  }),
-  z.object({
-    request: deleteAccountRequestSchema,
-    status: z.literal('pending'),
-  }),
-]);
-export type DeleteAccountState = z.infer<typeof deleteAccountStateSchema>;
+export type DeleteAccountState =
+  | {
+      status: 'eligible';
+      cashBalancePaise?: number;
+      debtBalancePaise?: number;
+      pendingCashRestorationPaise?: number;
+      promotionalBalancePaise?: number;
+    }
+  | {
+      reasons: DeleteAccountBlockReason[];
+      status: 'blocked';
+      cashBalancePaise?: number;
+      debtBalancePaise?: number;
+      pendingCashRestorationPaise?: number;
+      promotionalBalancePaise?: number;
+    }
+  | {
+      request: DeleteAccountRequest;
+      status: 'pending';
+    };
 
 export const customerAccountPersistedStateSchema = z.object({
   deleteAccountRequest: deleteAccountRequestSchema.nullable(),
@@ -218,125 +252,14 @@ export const initialCustomerAccountState: CustomerAccountPersistedState = {
   version: 1,
 };
 
-export const customerProfileFormSchema = z.object({
-  dateOfBirthInput: z.string(),
-  displayName: z.string(),
-  gender: customerGenderSchema.nullable(),
-  profileImageUri: z.string().min(1).nullable(),
-});
-export type CustomerProfileForm = z.infer<typeof customerProfileFormSchema>;
-
-export const customerLanguageSelectionSchema = z.object({
-  primaryLanguage: languageSchema,
-  secondaryLanguage: languageSchema.nullable(),
-});
-export type CustomerLanguageSelection = z.infer<
-  typeof customerLanguageSelectionSchema
->;
-
-export const legalDocumentKeySchema = z.enum([
-  'terms',
-  'privacy',
-  'community-guidelines',
-]);
-export type LegalDocumentKey = z.infer<typeof legalDocumentKeySchema>;
-
-export type LegalDocument = {
-  effectiveDateLabel: string;
-  sections: readonly {
-    body: readonly string[];
-    title: string;
-  }[];
-  title: string;
-  version: string;
+export type CustomerProfileForm = {
+  dateOfBirthInput: string;
+  displayName: string;
+  gender: z.infer<typeof customerGenderSchema> | null;
+  profileImageUri: string | null;
 };
 
-export const customerLegalDocuments = {
-  'community-guidelines': {
-    effectiveDateLabel: 'Effective July 17, 2026',
-    sections: [
-      {
-        body: [
-          'Treat hosts, customers, and support staff respectfully. Harassment, hate speech, or coercive behaviour can lead to suspension or account review.',
-          'Do not pressure anyone to move a conversation off-platform before both sides are comfortable and the service explicitly allows it.',
-        ],
-        title: 'Respectful conduct',
-      },
-      {
-        body: [
-          'Use the report flows whenever behaviour feels unsafe, deceptive, or abusive. Reports help our review teams preserve local evidence metadata and follow up without interrupting every call.',
-          'Blocking a host hides them from discovery on this device, but it does not by itself close an open safety review.',
-        ],
-        title: 'Safety expectations',
-      },
-      {
-        body: [
-          'Reward and wallet messaging always stays subject to verification. Never promise cashbacks, credits, or referrals to another user unless the product surface says the reward was released.',
-          'Attempts to manipulate wallet balances, invite rewards, or support outcomes may trigger manual review.',
-        ],
-        title: 'Payments and abuse prevention',
-      },
-    ],
-    title: 'Community Guidelines',
-    version: 'CG-2026.07',
-  },
-  privacy: {
-    effectiveDateLabel: 'Effective July 17, 2026',
-    sections: [
-      {
-        body: [
-          'Profile details, preferences, support drafts, and call-history mocks are stored only to make the app usable across restarts in this frontend-only stage.',
-          'Sensitive mock session state is stored through SecureStore-compatible persistence rather than plain text local storage.',
-        ],
-        title: 'What this app stores',
-      },
-      {
-        body: [
-          'Notification, image, microphone, and camera permissions are requested only when the surrounding product context explains why the permission matters.',
-          'Camera and microphone remain just-in-time permissions for call use rather than mandatory onboarding gates.',
-        ],
-        title: 'Permissions and device access',
-      },
-      {
-        body: [
-          'Support attachments in this stage keep only metadata such as filename, size, and local mock URI. Media bytes are not uploaded to a backend service here.',
-          'Delete-account requests stay pending when unresolved wallet state exists so customers do not lose track of value.',
-        ],
-        title: 'Retention and account requests',
-      },
-    ],
-    title: 'Privacy Policy',
-    version: 'PP-2026.07',
-  },
-  terms: {
-    effectiveDateLabel: 'Effective July 17, 2026',
-    sections: [
-      {
-        body: [
-          'You must be at least 18 years old to use Connecto. Account access remains subject to ongoing compliance, safety, and payment review.',
-          'Suspended or blocked accounts may continue to access legal and support surfaces where the routing policy allows it.',
-        ],
-        title: 'Eligibility and access',
-      },
-      {
-        body: [
-          'Wallet top-ups and referral rewards are not final until verification succeeds. Frontend callbacks alone do not create spendable value.',
-          'Connected voice and video time, not decorative loading states, determine pricing and unlock rules in the customer experience.',
-        ],
-        title: 'Billing and verification',
-      },
-      {
-        body: [
-          'You are responsible for keeping profile information current and for using report and block tools honestly.',
-          'We may limit, suspend, or review accounts when behaviour, payment state, or safety signals require intervention.',
-        ],
-        title: 'Customer responsibilities',
-      },
-    ],
-    title: 'Terms of Service',
-    version: 'TOS-2026.07',
-  },
-} as const satisfies Record<LegalDocumentKey, LegalDocument>;
+export type { LegalDocumentKey } from '@/features/legal/legal-documents.api';
 
 export const seededCustomerLocalNotifications =
   customerNotificationFeedItemSchema.array().parse([
@@ -411,6 +334,8 @@ export const resolveNotificationCategoryLabel = (
     referral: 'Referral',
     safety: 'Safety',
     support: 'Support',
+    platform: 'Platform updates',
+    offers: 'Offers',
   })[category];
 
 export const resolveSupportCategoryLabel = (
@@ -424,32 +349,28 @@ export const resolveSupportCategoryLabel = (
     technical: 'Technical',
   })[category];
 
-export const resolveDeleteAccountReasonLabel = (balance?: Money) => {
+export const resolveDeleteAccountReasonLabel = (
+  reason: DeleteAccountBlockReason,
+  balance?: Money,
+) => {
+  if (reason === 'active_call')
+    return 'End your active call before deleting your account.';
+  if (reason === 'unsettled_call')
+    return 'Wait for your recent call to finish settling.';
   return balance === undefined
-    ? 'Withdraw or spend your wallet balance before requesting deletion.'
+    ? 'Clear your wallet balance before requesting deletion.'
     : 'Wallet balance must be cleared before deletion. Current balance remains in your wallet.';
 };
 
-export const resolveReportKindLabel = (kind: Report['kind']) =>
-  ({
-    call: 'Call report',
-    content: 'Content report',
-    host: 'Host report',
-    payment: 'Payment report',
-    user: 'User report',
-  })[kind];
-
-export const resolveReportStatusLabel = (status: Report['status']) =>
-  ({
-    dismissed: 'Dismissed',
-    open: 'Open',
-    resolved: 'Resolved',
-    reviewing: 'Reviewing',
-  })[status];
-
 export const resolveNotificationTarget = (
   item: Pick<CustomerNotificationFeedItem, 'targetParams' | 'targetRouteId'>,
-) => {
+): AppNavigationTarget => {
+  if (item.targetRouteId === 'customerCalls' && item.targetParams.callId) {
+    return {
+      pathname: appRoutes.customerCallDetail.path,
+      params: { callId: item.targetParams.callId },
+    };
+  }
   if (item.targetRouteId === 'customerSupportTicket') {
     const ticketId = item.targetParams.ticketId;
 
@@ -484,12 +405,19 @@ export const resolveNotificationLinkTarget = ({
 }: {
   destination: string;
   params: Record<string, string | undefined>;
-}) => {
+}): AppNavigationTarget | null => {
   switch (destination) {
+    case 'home':
+      return appRoutes.customerHome.path;
     case 'wallet':
       return appRoutes.customerAddMoney.path;
     case 'calls':
-      return appRoutes.customerCalls.path;
+      return params.callId
+        ? {
+            pathname: appRoutes.customerCallDetail.path,
+            params: { callId: params.callId },
+          }
+        : appRoutes.customerCalls.path;
     case 'profile':
       return appRoutes.customerProfile.path;
     case 'referrals':

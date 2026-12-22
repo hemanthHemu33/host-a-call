@@ -49,9 +49,9 @@ describe('Firebase phone error messages', () => {
   });
 
   it('does not expose unknown provider errors', () => {
-    expect(firebasePhoneErrorMessage(new Error('provider secret'))).not.toContain(
-      'provider secret',
-    );
+    expect(
+      firebasePhoneErrorMessage(new Error('provider secret')),
+    ).not.toContain('provider secret');
   });
 
   it('reserves the backend OTP before asking Firebase to send the SMS', async () => {
@@ -71,9 +71,9 @@ describe('Firebase phone error messages', () => {
   it('does not call Firebase when the backend rejects the OTP request', async () => {
     requestOtpMock.mockRejectedValueOnce(new Error('rate limited'));
 
-    await expect(
-      requestFirebasePhoneOtp('+919999999999'),
-    ).rejects.toThrow('Could not send the verification code. Please try again.');
+    await expect(requestFirebasePhoneOtp('+919999999999')).rejects.toThrow(
+      'Could not send the verification code. Please try again.',
+    );
     expect(signInWithPhoneNumberMock).not.toHaveBeenCalled();
   });
 });

@@ -150,6 +150,15 @@ vi.mock('expo-notifications', () => ({
   ),
 }));
 
+vi.mock('@react-native-firebase/messaging', () => ({
+  getMessaging: () => ({}),
+  getToken: vi.fn(() => Promise.resolve('mock-fcm-device-token')),
+  getInitialNotification: vi.fn(() => Promise.resolve(null)),
+  onTokenRefresh: vi.fn(() => () => undefined),
+  onMessage: vi.fn(() => () => undefined),
+  onNotificationOpenedApp: vi.fn(() => () => undefined),
+}));
+
 vi.mock('expo-audio', () => ({
   getRecordingPermissionsAsync: vi.fn(() =>
     Promise.resolve(audioPermissionState),

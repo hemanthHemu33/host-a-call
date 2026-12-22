@@ -1,10 +1,16 @@
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
+import {
+  getMessaging,
+  getToken,
+  onTokenRefresh,
+} from '@react-native-firebase/messaging';
 import { Platform } from 'react-native';
 
 import { secureStorage } from '@/platform/secure-storage';
 
-import { samvadApi, type SamvadDeviceContext } from './api';
+import type { SamvadDeviceContext } from './api';
+import { registerNotificationDevice } from '@/features/notifications/notifications.api';
 
 const fingerprintStorageKey = 'connecto.samvad.device-fingerprint';
 
@@ -13,13 +19,18 @@ const createInstallFingerprint = () =>
     Math.random().toString(36).slice(2),
   ).join('_')}`;
 
-export const getDeviceFingerprint = async () => {
-  const existing = await secureStorage.getItemAsync(fingerprintStorageKey);
-  if (existing !== null && existing.length >= 16) return existing;
-
-  const created = createInstallFingerprint();
-  await secureStorage.setItemAsync(fingerprintStorageKey, created);
-  return created;
+let pendingFingerprint: Promise<string> | null = null;
+export const getDeviceFingerprint = () => {
+  pendingFingerprint ??= (async () => {
+    const existing = await secureStorage.getItemAsync(fingerprintStorageKey);
+    if (existing !== null && existing.length >= 16) return existing;
+    const created = createInstallFingerprint();
+    await secureStorage.setItemAsync(fingerprintStorageKey, created);
+    return created;
+  })().finally(() => {
+    pendingFingerprint = null;
+  });
+  return pendingFingerprint;
 };
 
 const hasNotificationPermission = (
@@ -35,54 +46,62 @@ export const getNativeNotificationToken = async () => {
   try {
     const permission = await Notifications.getPermissionsAsync();
     if (!hasNotificationPermission(permission)) return null;
-    const token = await Notifications.getDevicePushTokenAsync();
-    return typeof token.data === 'string' && token.data.length >= 16
-      ? token.data
-      : null;
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('account-updates', {
+        name: 'Account updates',
+        importance: Notifications.AndroidImportance.DEFAULT,
+      });
+      await Notifications.setNotificationChannelAsync('incoming-calls', {
+        name: 'Incoming calls',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 500, 250, 500],
+      });
+    }
+    // FCM token APIs remain required while the app uses token-based device delivery.
+    // eslint-disable-next-line @typescript-eslint/no-deprecated
+    const token = await getToken(getMessaging());
+    return typeof token === 'string' && token.length >= 16 ? token : null;
   } catch {
     return null;
   }
 };
 
-export const getSamvadDeviceContext =
-  async (): Promise<SamvadDeviceContext> => {
-    const platform = ['android', 'ios', 'web'].includes(Platform.OS)
-      ? (Platform.OS as 'android' | 'ios' | 'web')
-      : 'unknown';
-    const [deviceFingerprint, fcmToken] = await Promise.all([
-      getDeviceFingerprint(),
-      getNativeNotificationToken(),
-    ]);
+export const getSamvadDeviceContext = async (
+  includeNotificationToken = true,
+): Promise<SamvadDeviceContext> => {
+  const platform = ['android', 'ios', 'web'].includes(Platform.OS)
+    ? (Platform.OS as 'android' | 'ios' | 'web')
+    : 'unknown';
+  const [deviceFingerprint, fcmToken] = await Promise.all([
+    getDeviceFingerprint(),
+    includeNotificationToken ? getNativeNotificationToken() : null,
+  ]);
 
-    return {
-      deviceFingerprint,
-      deviceName: `${Constants.expoConfig?.name ?? 'Connecto'} on ${Platform.OS}`,
-      ...(fcmToken === null ? {} : { fcmToken }),
-      platform,
-    };
+  return {
+    deviceFingerprint,
+    deviceName: `${Constants.expoConfig?.name ?? 'Connecto'} on ${Platform.OS}`,
+    ...(fcmToken === null ? {} : { fcmToken }),
+    platform,
   };
+};
 
-export const requestAndRegisterNotificationToken = async (
-  accessToken: string,
-) => {
-  if (Platform.OS === 'web') {
-    throw new Error(
-      'Push notifications are available in the Android and iOS apps.',
-    );
+export const watchNotificationTokenChanges = () => {
+  if (Platform.OS !== 'android' && Platform.OS !== 'ios')
+    return () => undefined;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-deprecated
+    return onTokenRefresh(getMessaging(), (token) => {
+      void getDeviceFingerprint()
+        .then((installationId) =>
+          registerNotificationDevice({
+            installationId,
+            token,
+            platform: Platform.OS as 'android' | 'ios',
+          }),
+        )
+        .catch(() => undefined);
+    });
+  } catch {
+    return () => undefined;
   }
-  const current = await Notifications.getPermissionsAsync();
-  const permission = hasNotificationPermission(current)
-    ? current
-    : await Notifications.requestPermissionsAsync({
-        ios: { allowAlert: true, allowBadge: true, allowSound: true },
-      });
-  if (!hasNotificationPermission(permission)) {
-    throw new Error('Notification permission was not granted.');
-  }
-  const token = await getNativeNotificationToken();
-  if (token === null) {
-    throw new Error('This device did not provide a notification token.');
-  }
-  await samvadApi.registerDeviceToken(accessToken, token);
-  return token;
 };

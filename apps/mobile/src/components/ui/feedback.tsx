@@ -2,6 +2,7 @@ import { X } from 'lucide-react-native';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Button, IconButton } from './controls';
+import { MotionReveal } from './motion';
 import { GlassSurface } from './surfaces';
 import { ui } from './theme';
 import type { ComponentChildren } from './types';
@@ -14,19 +15,21 @@ type BannerProps = {
 
 export function Banner({ message, title, tone = 'info' }: BannerProps) {
   return (
-    <GlassSurface
-      accessibilityRole={tone === 'error' ? 'alert' : 'summary'}
-      borderColor={ui.color.status[tone]}
-      overlayColor={ui.color.status[`${tone}Soft`]}
-      shadow="soft"
-      style={styles.banner}
-      variant="strong"
-    >
-      <Text style={[styles.title, { color: ui.color.status[tone] }]}>
-        {title}
-      </Text>
-      <Text style={styles.body}>{message}</Text>
-    </GlassSurface>
+    <MotionReveal>
+      <GlassSurface
+        accessibilityRole={tone === 'error' ? 'alert' : 'summary'}
+        borderColor={ui.color.status[tone]}
+        overlayColor={ui.color.status[`${tone}Soft`]}
+        shadow="soft"
+        style={styles.banner}
+        variant="strong"
+      >
+        <Text style={[styles.title, { color: ui.color.status[tone] }]}>
+          {title}
+        </Text>
+        <Text style={styles.body}>{message}</Text>
+      </GlassSurface>
+    </MotionReveal>
   );
 }
 
@@ -36,9 +39,11 @@ type InlineErrorProps = {
 
 export function InlineError({ message }: InlineErrorProps) {
   return (
-    <Text accessibilityRole="alert" style={styles.inlineError}>
-      {message}
-    </Text>
+    <MotionReveal>
+      <Text accessibilityRole="alert" style={styles.inlineError}>
+        {message}
+      </Text>
+    </MotionReveal>
   );
 }
 

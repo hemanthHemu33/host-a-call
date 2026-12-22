@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDeleteAccountState,
   buildNotificationDeepLink,
+  prepareLinkedSupportDraft,
   resolveNotificationLinkTarget,
 } from './customer-account.models';
 
@@ -63,5 +64,28 @@ describe('customer account models', () => {
       params: { ticketId: 'ticket_account_004' },
       pathname: '/(customer)/support-ticket/[ticketId]',
     });
+  });
+
+  it('starts a clean linked ticket when feedback refers to a different call', () => {
+    const draft = prepareLinkedSupportDraft(
+      {
+        attachments: [],
+        body: 'Details for a different call',
+        category: 'payments',
+        idempotencyKey: 'previous-request',
+        linkedCallId: 'previous-call',
+        subject: 'Previous issue',
+      },
+      'current-call',
+      'call-dropped',
+    );
+    expect(draft).toMatchObject({
+      attachments: [],
+      body: '',
+      category: 'technical',
+      linkedCallId: 'current-call',
+      subject: 'Call dropped',
+    });
+    expect(draft.idempotencyKey).not.toBe('previous-request');
   });
 });

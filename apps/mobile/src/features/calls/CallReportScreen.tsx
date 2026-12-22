@@ -1,114 +1,145 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useMemo } from 'react';
 
 import { ScrollScreen } from '@/components/layout';
 import { BackHeader } from '@/components/ui';
-import { EmptyState } from '@/components/ui/surfaces';
-import { mobileDataIds } from '@/features/data/mobileDataHooks';
-import { appRoutes } from '@/navigation/routes';
 import {
-  getActiveCallConnectedDurationMs,
-  readMonotonicNowMs,
-  useActiveCallStore,
-} from '@/store/call.store';
+  Card,
+  EmptyState,
+  ErrorState,
+  Skeleton,
+} from '@/components/ui/surfaces';
+import {
+  getSamvadCallHistoryDetail,
+  getSamvadHostCallHistoryDetail,
+} from '@/features/auth/samvad-auth.api';
+import { withSamvadTokenRefresh } from '@/features/auth/samvad-session.storage';
+import { safetyKeys } from '@/features/safety/safety.hooks';
+import { appRoutes } from '@/navigation/routes';
+import { useAuthStore } from '@/store/auth.store';
 
 import { CallReportComposer } from './CallReportComposer';
-import {
-  parseCallReportRouteParams,
-  type CallReportContext,
-} from './call-safety';
+import { getActiveCall } from './voice-call.api';
 
 export function CallReportScreen() {
-  const params = useLocalSearchParams<{
-    callId?: string;
-    connectedDurationMs?: string;
-    hostId?: string;
-    hostName?: string;
-    mediaMode?: string;
-    remainingBalancePaise?: string;
-    returnTo?: string | string[];
-    sessionId?: string;
-  }>();
+  const params = useLocalSearchParams<{ sessionId?: string | string[] }>();
+  const sessionId =
+    typeof params.sessionId === 'string' ? params.sessionId : null;
   const router = useRouter();
-  const activeCall = useActiveCallStore();
-  const parsedParams = useMemo(
-    () => parseCallReportRouteParams(params),
-    [params],
-  );
-  const activeSession = activeCall.activeSession;
-  const activeState = activeCall.activeState;
-  const returnTo = Array.isArray(params.returnTo)
-    ? params.returnTo[0]
-    : params.returnTo;
-  const backTarget =
-    returnTo ??
-    (activeState === 'video'
-      ? appRoutes.callVideo.path
-      : activeState === 'voice'
-        ? appRoutes.callVoice.path
-        : appRoutes.customerCalls.path);
-  const connectedDurationMs =
-    activeCall.activeRuntime === null
-      ? 0
-      : getActiveCallConnectedDurationMs(activeCall, readMonotonicNowMs());
-
-  const activeContext: CallReportContext | null =
-    activeSession === null
-      ? null
-      : {
-          callId: activeSession.callId,
-          connectedDurationMs,
-          customerId: activeSession.customerId,
-          hostId: activeSession.hostId,
-          hostName: activeSession.hostName,
-          mediaMode: activeState === 'video' ? 'video' : 'voice',
-          remainingBalancePaise: parsedParams.remainingBalancePaise,
-          sessionId: activeSession.id,
+  const queryClient = useQueryClient();
+  const role = useAuthStore((state) => state.role);
+  const query = useQuery({
+    enabled: sessionId !== null && (role === 'customer' || role === 'host'),
+    queryKey: ['safety', 'report-context', role, sessionId],
+    queryFn: async ({ signal }) => {
+      if (sessionId === null) throw new Error('A call is required.');
+      const active =
+        role === 'customer'
+          ? await getActiveCall(signal).catch(() => null)
+          : null;
+      if (active?.sessionId === sessionId) {
+        return {
+          callId: sessionId,
+          connectedDurationMs: active.acceptedAt
+            ? Math.max(0, Date.now() - new Date(active.acceptedAt).getTime())
+            : 0,
+          reportedUserId: active.peerId,
+          reportedUserName: active.peerDisplayName ?? 'this host',
+          mediaMode: 'voice' as const,
+          sessionId,
+          active: true,
         };
-
-  const reportContext: CallReportContext | null =
-    activeContext ??
-    (parsedParams.callId === undefined ||
-    parsedParams.hostId === undefined ||
-    parsedParams.hostName === undefined ||
-    parsedParams.sessionId === undefined
-      ? null
-      : {
-          callId: parsedParams.callId,
-          connectedDurationMs: parsedParams.connectedDurationMs,
-          customerId: mobileDataIds.customerId,
-          hostId: parsedParams.hostId,
-          hostName: parsedParams.hostName,
-          mediaMode: parsedParams.mediaMode,
-          remainingBalancePaise: parsedParams.remainingBalancePaise,
-          sessionId: parsedParams.sessionId,
-        });
+      }
+      const call =
+        role === 'host'
+          ? (
+              await withSamvadTokenRefresh((token) =>
+                getSamvadHostCallHistoryDetail(token, sessionId, signal),
+              )
+            ).result
+          : (
+              await withSamvadTokenRefresh((token) =>
+                getSamvadCallHistoryDetail(token, sessionId, signal),
+              )
+            ).result;
+      return {
+        callId: sessionId,
+        connectedDurationMs: (call.voiceSeconds + call.videoSeconds) * 1_000,
+        reportedUserId: call.peerId,
+        reportedUserName:
+          call.peerDisplayName ??
+          (role === 'host' ? 'this caller' : 'this host'),
+        mediaMode:
+          call.videoSeconds > 0 ? ('video' as const) : ('voice' as const),
+        sessionId,
+        active: false,
+      };
+    },
+    retry: 1,
+  });
+  const returnTo = () => {
+    if (query.data?.active) {
+      router.replace(appRoutes.callVoice.path);
+    } else if (sessionId && role === 'host') {
+      router.replace({
+        pathname: appRoutes.hostCallDetail.path,
+        params: { callId: sessionId },
+      });
+    } else if (sessionId) {
+      router.replace({
+        pathname: appRoutes.customerCallDetail.path,
+        params: { callId: sessionId },
+      });
+    } else {
+      router.replace(
+        role === 'host'
+          ? appRoutes.hostRecent.path
+          : appRoutes.customerCalls.path,
+      );
+    }
+  };
 
   return (
     <ScrollScreen testID="call-report-screen">
-      <BackHeader
-        onPress={() => {
-          router.replace(backTarget);
-        }}
-        title="Report call"
-      />
-      {reportContext === null ? (
+      <BackHeader onPress={returnTo} title="Report call" />
+      {(role !== 'customer' && role !== 'host') || sessionId === null ? (
         <EmptyState
-          message="Open this screen from an active or recently completed call to send a safety report."
-          title="No call context"
+          title="Call unavailable"
+          message="Open a call to send a safety report."
         />
-      ) : (
+      ) : query.isPending ? (
+        <Card>
+          <Skeleton lines={5} />
+        </Card>
+      ) : query.isError ? (
+        <ErrorState
+          title="Could not load call"
+          message="Try loading this call again before reporting it."
+          onRetry={() => void query.refetch()}
+        />
+      ) : query.data ? (
         <CallReportComposer
-          context={reportContext}
-          onCancel={() => {
-            router.replace(backTarget);
-          }}
+          context={query.data}
+          onCancel={returnTo}
+          onSupport={
+            role === 'customer'
+              ? () => {
+                  router.push({
+                    pathname: appRoutes.customerSupport.path,
+                    params: { callId: sessionId },
+                  });
+                }
+              : undefined
+          }
           onSubmitted={() => {
-            router.replace(backTarget);
+            void queryClient.invalidateQueries({
+              queryKey: safetyKeys.reports,
+            });
+            returnTo();
           }}
           showSubmitAndEnd={false}
         />
-      )}
+      ) : null}
     </ScrollScreen>
   );
 }

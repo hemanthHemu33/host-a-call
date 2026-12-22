@@ -653,20 +653,21 @@ Routes:
 
 Frontend behavior:
 
-- Allows quick top-up amounts: 25, 50, 100, 140, 200, 300, 500, 900, 1900,
-  9800, 15000 rupees.
-- Minimum top-up is INR 25.
-- Maximum top-up is INR 50,000.
-- Methods modeled: UPI, card, net banking, QR, wallet, pay later, provider UPI
-  apps.
-- Creates order, opens native checkout, verifies payment, updates wallet only
-  after backend verification.
-- Handles success, failure, cancelled, timeout, pending, duplicate callback.
+- Allows quick top-up amounts: 20, 50, 100, 200, 500, 1,000, 2,000, 5,000,
+  and 10,000 rupees, plus a whole-rupee custom amount.
+- Minimum top-up is INR 20. Maximum top-up is INR 10,000.
+- Razorpay Checkout presents the provider-supported UPI, card, net banking,
+  wallet, and other eligible payment methods.
+- Creates an order through the authenticated backend, opens the official native
+  checkout, submits the signed order/payment/signature tuple to the backend,
+  and updates wallet state only after captured-payment verification.
+- Handles success, failure, cancellation, timeout, idempotent duplicate
+  checkout/webhook delivery, and provider/configuration errors.
 - Can return to an outgoing call auto-connect path after successful top-up.
 
 Backend requirements:
 
-- Payment orders with provider order id.
+- Payment orders with a provider order ID scoped to the authenticated caller.
 - Native SDK public key only in frontend.
 - All payment verification must be backend-side with provider signature and
   webhook confirmation.
@@ -677,30 +678,19 @@ Backend requirements:
 
 Endpoints:
 
-| Method | Path                                                | Request                                         | Response           | Notes                          |
-| ------ | --------------------------------------------------- | ----------------------------------------------- | ------------------ | ------------------------------ |
-| GET    | `/v1/wallets?customerId=:customerId`                | auth                                            | wallet             | Existing path                  |
-| GET    | `/v1/wallets/:walletId/transactions`                | cursor, filters                                 | transactions       | Existing path                  |
-| GET    | `/v1/wallets/:walletId/transactions/:transactionId` | auth                                            | transaction detail | Required                       |
-| POST   | `/payments`                                         | customer id, amount, method, origin, return url | payment            | Existing path                  |
-| GET    | `/v1/payments/:paymentId`                           | auth                                            | payment            | Required for polling/deep link |
-| POST   | `/v1/payments/:paymentId/checkout-opened`           | method, provider data                           | payment            | Required for audit             |
-| POST   | `/v1/payments/:paymentId/verify`                    | provider payment id, signature, callback id     | payment            | Existing path                  |
-| POST   | `/v1/payments/webhooks/razorpay`                    | provider webhook                                | internal ack       | Backend-only                   |
+| Method | Path                            | Request                                      | Response                     | Notes                     |
+| ------ | ------------------------------- | -------------------------------------------- | ---------------------------- | ------------------------- |
+| GET    | `/api/v1/wallet`                | bearer auth                                  | wallet + cash/promo balances | Implemented               |
+| GET    | `/api/v1/wallet/transactions`   | bearer auth, limit, skip                     | wallet ledger                | Implemented               |
+| POST   | `/api/v1/payments/create-order` | bearer auth, `{ amountInr }`                 | Razorpay order + public key  | Implemented               |
+| POST   | `/api/v1/payments/verify`       | bearer auth, order ID, payment ID, signature | captured payment             | Implemented               |
+| POST   | `/api/v1/payments/webhook`      | raw signed Razorpay webhook                  | internal acknowledgement     | Implemented, backend-only |
 
 Payment create body:
 
 ```json
 {
-  "customerId": "customer_1",
-  "amount": { "amountPaise": 25000, "currency": "INR" },
-  "method": "upi",
-  "origin": "add-money",
-  "returnUrl": "connecto://payment-result",
-  "metadata": {
-    "discoveryHostId": "host_anjali",
-    "autoConnect": true
-  }
+  "amountInr": 250
 }
 ```
 
@@ -708,20 +698,24 @@ Payment response:
 
 ```json
 {
-  "id": "payment_1",
   "customerId": "customer_1",
-  "amount": { "amountPaise": 25000, "currency": "INR" },
-  "providerOrderId": "order_abc",
-  "status": "created",
-  "checkout": {
-    "provider": "razorpay",
-    "publicKeyId": "rzp_live_public",
-    "orderId": "order_abc",
-    "prefill": {
-      "contact": "+919000000001",
-      "name": "Customer One"
-    }
-  }
+  "amountInr": 250,
+  "amountPaise": 25000,
+  "currency": "INR",
+  "orderId": "order_abc",
+  "paymentProvider": "RAZORPAY",
+  "razorpayKeyId": "rzp_live_public",
+  "status": "CREATED"
+}
+```
+
+Payment verification body:
+
+```json
+{
+  "orderId": "order_abc",
+  "paymentId": "pay_abc",
+  "signature": "64-character-lowercase-hex-hmac"
 }
 ```
 
@@ -1283,6 +1277,15 @@ Referral overview response:
 
 ## 14. Host Dashboard, Availability, Calls, Recent, Leaderboard
 
+Current implementation (2026-11-14): the authenticated mobile dashboard calls
+`GET /api/v1/hosts/dashboard`, `GET /api/v1/hosts/leaderboard`, and
+`POST /api/v1/hosts/presence`. The leaderboard response includes `currentHost`
+outside the top five. The Total Earnings destination reads
+`GET /api/v1/hosts/earnings` and cursor-paginated
+`GET /api/v1/hosts/withdrawals`. Withdrawal submission remains disabled until
+payout method verification exists. The paths and sample payloads below are
+historical design requirements, not the current wire contract.
+
 Routes:
 
 - `/(host)/dashboard`
@@ -1620,19 +1623,16 @@ logs for every mutation.
 
 ### Wallet and Payments
 
-| Method | Path                                                | Required for                   |
-| ------ | --------------------------------------------------- | ------------------------------ |
-| GET    | `/v1/wallets?customerId=:customerId`                | Wallet balance                 |
-| GET    | `/v1/wallets/:walletId/transactions`                | Transaction list               |
-| GET    | `/v1/wallets/:walletId/transactions/:transactionId` | Transaction detail             |
-| POST   | `/payments`                                         | Create payment order           |
-| GET    | `/v1/payments/:paymentId`                           | Payment state polling          |
-| POST   | `/v1/payments/:paymentId/checkout-opened`           | Checkout audit                 |
-| POST   | `/v1/payments/:paymentId/verify`                    | Provider callback verification |
-| POST   | `/v1/payments/webhooks/razorpay`                    | Provider webhook               |
-| POST   | `/refunds`                                          | Refund request                 |
-| GET    | `/v1/refunds?customerId=:customerId`                | Refund list                    |
-| GET    | `/v1/refunds/:refundId`                             | Refund detail                  |
+| Method | Path                                 | Required for                   |
+| ------ | ------------------------------------ | ------------------------------ |
+| GET    | `/api/v1/wallet`                     | Authenticated wallet balance   |
+| GET    | `/api/v1/wallet/transactions`        | Transaction list and detail UI |
+| POST   | `/api/v1/payments/create-order`      | Create provider payment order  |
+| POST   | `/api/v1/payments/verify`            | Signed callback verification   |
+| POST   | `/api/v1/payments/webhook`           | Provider webhook               |
+| POST   | `/refunds`                           | Refund request                 |
+| GET    | `/v1/refunds?customerId=:customerId` | Refund list                    |
+| GET    | `/v1/refunds/:refundId`              | Refund detail                  |
 
 ### Calls
 

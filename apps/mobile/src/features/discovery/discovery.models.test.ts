@@ -30,6 +30,7 @@ describe('discovery models', () => {
         displayName: 'Hindi Host',
         id: 'host_hindi',
         language: 'Hindi',
+        languages: ['Hindi'],
       },
       {
         ...hostAt(2),
@@ -37,6 +38,7 @@ describe('discovery models', () => {
         displayName: 'Busy Telugu Host',
         id: 'host_telugu_busy',
         language: 'Telugu',
+        languages: ['Telugu'],
       },
       {
         ...hostAt(3),
@@ -44,6 +46,7 @@ describe('discovery models', () => {
         displayName: 'Online Telugu Host',
         id: 'host_telugu_online',
         language: 'Telugu',
+        languages: ['Telugu'],
       },
     ];
 
@@ -65,9 +68,28 @@ describe('discovery models', () => {
     );
 
     expect(results.every((host) => host.availability === 'online')).toBe(true);
-    expect(results.every((host) => host.language === 'Telugu')).toBe(true);
-    expect(results.every((host) => host.rating >= 4.7)).toBe(true);
+    expect(results.every((host) => host.languages.includes('Telugu'))).toBe(
+      true,
+    );
+    expect(results.every((host) => (host.rating ?? 0) >= 4.7)).toBe(true);
     expect(results.some((host) => host.id === 'host_007')).toBe(false);
+  });
+
+  it('matches any language spoken by a Host, not only the primary language', () => {
+    const host: HostSummary = {
+      ...hostAt(0),
+      language: 'Hindi',
+      languages: ['Hindi', 'Telugu'],
+    };
+
+    expect(
+      applyDiscoveryFilters(
+        [host],
+        { ...defaultDiscoveryFilters, language: 'Telugu' },
+        [],
+      ),
+    ).toEqual([host]);
+    expect(hasPreferredLanguageOnlineHosts([host], ['Telugu'])).toBe(true);
   });
 
   it('detects fallback-language situations and derives pricing labels', () => {

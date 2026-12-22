@@ -1,0 +1,353 @@
+{
+  "purpose": "Exact pre-cleanup source reference;never a runtime entrypoint",
+  "archive": "prototype-sources.zip",
+  "archiveSha256": "14e7c00d365527beb2b8c7fae3d8dd1ef9667b2ed21e8c8d9d63d353c7696b2d",
+  "entries": [
+    {
+      "source": "apps/mobile/src/config/EnvironmentBadge.tsx",
+      "entry": "apps/mobile/src/config/EnvironmentBadge.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "00e97b5a09e64a0244f3a7b3b70a9cfc397920f4d02b5468d3a8024346c34351",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad/background.tsx",
+      "entry": "apps/mobile/src/samvad/background.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "e80bd04dd96e2c0fdf432e35866b72a1cd2bf673f151033de900f12cfdc4a7f1",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad/phone-number-hint.ts",
+      "entry": "apps/mobile/src/samvad/phone-number-hint.ts",
+      "action": "move-unmounted-file",
+      "beforeSha256": "87b246fa98f3c355790b9d78a25b66a128661b5212c4d9c11027bfe5c89a5c78",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/account-status.tsx",
+      "entry": "apps/mobile/src/samvad-app/account-status.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "68065c9d0d09cd249d38171907096ba4474928b912c3319544d2782ff5dbda38",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/account.tsx",
+      "entry": "apps/mobile/src/samvad-app/account.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "73e16c48d08483eed99345aa9d57fde401648b1644ba20b4969ff7008837f90a",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/age-confirmation.tsx",
+      "entry": "apps/mobile/src/samvad-app/age-confirmation.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "30e48e9bb678eca1f630bb6374de26a9f370bc1e9fca3722e369af9a38f5dd53",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/delete-account.tsx",
+      "entry": "apps/mobile/src/samvad-app/delete-account.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "45e11ed4dfd0e8c49c612598b540b90ac55f821a7ed4a119bf783bb3db3ce1e2",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/edit-profile.tsx",
+      "entry": "apps/mobile/src/samvad-app/edit-profile.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "397fbe261ca1d526b0466f04cbec199993865935478f348b3fea09adf09f3330",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/home.tsx",
+      "entry": "apps/mobile/src/samvad-app/home.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "e21ad827b90eff263635d649860b6ea23d36af5b896188d12a81dc95e4d5437c",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/index.tsx",
+      "entry": "apps/mobile/src/samvad-app/index.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "2511add0a74e9cb4ba598e043dedf1c5d988a646cfd4fb6f8224731c13f75160",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/language.tsx",
+      "entry": "apps/mobile/src/samvad-app/language.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "8255c89307a3d420a25d1985b99ea8c369f9143d42170b393f623ce53d04b45d",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/maintenance.tsx",
+      "entry": "apps/mobile/src/samvad-app/maintenance.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "45be66d7dc0bb0cb8c0c3632bb2cbfe9195d0aa58b82701ced825faf7fdcac39",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/mandatory-update.tsx",
+      "entry": "apps/mobile/src/samvad-app/mandatory-update.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "afe917a6b11eee621e9856c27afbe5204b55bb66d2440a3d1932c953eccd6368",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/match-tags.tsx",
+      "entry": "apps/mobile/src/samvad-app/match-tags.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "838a665f5fdc54787a6e480d15aad28d14d5384a345d93f0f79bb497b1b4b190",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/onboarding.tsx",
+      "entry": "apps/mobile/src/samvad-app/onboarding.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "5ce7bf14c62126a552bb15327f8b335f1a50c7879cfdcae7a9ca21a0fb303f18",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/otp.tsx",
+      "entry": "apps/mobile/src/samvad-app/otp.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "3e2b5ecf33da9c5e53c4d5a89c5f5a71a13a7823c77582eb0bc3dc30b171a5d3",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/permissions.tsx",
+      "entry": "apps/mobile/src/samvad-app/permissions.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "d03e1ebaf16ad08882dce637dc3af0100827c13f72c54a9fbf1b14bb7d474010",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/sessions.tsx",
+      "entry": "apps/mobile/src/samvad-app/sessions.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "73756acc4f839a0fe4444e6db0e06a68b4b4d23a964ed9615f30f2f53f90f205",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/sign-in.tsx",
+      "entry": "apps/mobile/src/samvad-app/sign-in.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "4283670406aa02fd5e2033c4fbd7c56624286561498545fa1c540c89ae577ade",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/voice-upload.tsx",
+      "entry": "apps/mobile/src/samvad-app/voice-upload.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "ac78eadadab0ef55afc2a88c9f97a28c8a1ea82fd1c1aa7c2113925fb951a340",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/samvad-app/_layout.tsx",
+      "entry": "apps/mobile/src/samvad-app/_layout.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "d8f80753bc43fd1db7d53ce50bb54c0b8270b4e8d31bc98d87354d221c10f983",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/components/animations/index.ts",
+      "entry": "apps/mobile/src/components/animations/index.ts",
+      "action": "move-unmounted-file",
+      "beforeSha256": "7a667ecf3404ca9f7642fb7bbf3a3d3092b8d60c7455ff8cf0cbdea5569f7a04",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/features/calls/HostCallScreens.tsx",
+      "entry": "apps/mobile/src/features/calls/HostCallScreens.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "b2bcb67964c683368e5a6efac6848d13bbf45f73ff8664a19b47b3589e157a74",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/features/health/MobileHealthScreen.tsx",
+      "entry": "apps/mobile/src/features/health/MobileHealthScreen.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "db23d4609c09f0820225a21fe839b553a0484f93634dc909e612d31c6815043f",
+      "afterSha256": null,
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/features/customer-onboarding/CustomerOnboardingScreens.tsx",
+      "entry": "apps/mobile/src/features/customer-onboarding/CustomerOnboardingScreens.tsx",
+      "action": "retire-unused-exports",
+      "beforeSha256": "d91f14a627fc87c55607ca034ff98631aacef261915b15030199f8cbaa7eb00d",
+      "afterSha256": "2833b5ab6cf0a3622ee1547c6d90a5097710324ac634574220fa0559e22ed48a",
+      "exports": ["CustomerOnboardingProfileScreen"]
+    },
+    {
+      "source": "apps/mobile/src/samvad/firebase-phone.ts",
+      "entry": "apps/mobile/src/samvad/firebase-phone.ts",
+      "action": "retire-unused-exports",
+      "beforeSha256": "d78e6c6a31f6acc187acc1a825170a7516974e77de36c9d98a0ff19d888d70a4",
+      "afterSha256": "7cabc9fab0246d80d3aee4e439547d07519f3a287e052e05350ba5a750ca1a73",
+      "exports": ["confirmFirebasePhoneOtp", "clearFirebasePhoneSession"]
+    },
+    {
+      "source": "apps/mobile/src/features/data/MobileDataScreens.tsx",
+      "entry": "apps/mobile/src/features/data/MobileDataScreens.tsx",
+      "action": "retire-unused-exports",
+      "beforeSha256": "a9b3b92334997aaaae75df003db5f23787857701c536d259e7b6abeaefc359ac",
+      "afterSha256": "ee5931259d4b94ee431a53f5304fd4c1317a13b068dca9acec334c283397c654",
+      "exports": [
+        "CustomerHomeScreen",
+        "CustomerWalletScreen",
+        "CustomerProfileScreen",
+        "CustomerAddMoneyScreen",
+        "CustomerPaymentStatesScreen",
+        "CustomerFiltersScreen"
+      ]
+    },
+    {
+      "source": "apps/mobile/src/features/calls/LiveVoiceScreens.tsx",
+      "entry": "apps/mobile/src/features/calls/LiveVoiceScreens.tsx",
+      "action": "retire-unused-exports",
+      "beforeSha256": "74701346ac7f81286362d179e30275a43235dd640c257ab8c14afbc5322e6c73",
+      "afterSha256": "e29a77af243b289aea447d17b9f7d7ec5ea546526a0ede0c2d96fd5fc6eb4fe1",
+      "exports": ["LiveHostDashboardScreen"]
+    },
+    {
+      "source": "apps/mobile/src/features/calls/CallScreens.tsx",
+      "entry": "apps/mobile/src/features/calls/CallScreens.tsx",
+      "action": "retire-unused-exports",
+      "beforeSha256": "3e275ede926e4cba6c5d7a80c3985f986354e6f4e70f500d13843c5d3dc46816",
+      "afterSha256": "1ac578d70048a0921a35c92ce2dcf28ce694595caa467f6d85f1ec13909a5261",
+      "exports": ["OutgoingCallScreen", "CallSummaryScreen"]
+    },
+    {
+      "source": "apps/mobile/src/features/calls/active-call.ts",
+      "entry": "apps/mobile/src/features/calls/active-call.ts",
+      "action": "retire-unused-exports",
+      "beforeSha256": "e8a00f2b15659a6370ae67210b364794b7327eab1295000c7fe1de546a362812",
+      "afterSha256": "5b854195ae4d070da580dd4ecb0b89cb9c54837157b1968e0f5004a7dc921c86",
+      "exports": ["estimateActiveCallChargePaise"]
+    },
+    {
+      "source": "apps/mobile/src/features/health/health.ts",
+      "entry": "apps/mobile/src/features/health/health.ts",
+      "action": "retire-unused-exports",
+      "beforeSha256": "dd1680c7c7fa15c772f54fd5dd4f85129157952cc94e353f6a80d9dab47c0750",
+      "afterSha256": "d03e0760614283933aaa43105440425250878fd9a32a6773ec2a1857aad34b85",
+      "exports": ["getMobileHealth"]
+    },
+    {
+      "source": "apps/mobile/src/samvad/ui.tsx",
+      "entry": "apps/mobile/src/samvad/ui.tsx",
+      "action": "retire-unused-exports",
+      "beforeSha256": "44ffa09ef6ab56b569ffc491dbcfa3a6ef50b38d966ba3b37b68edabcd3d2a83",
+      "afterSha256": "2f510c2ed885d708520de6057d7ba12372e92fac5e228d94ddc66b07ec288089",
+      "exports": ["OptionButton", "Input", "SecondaryButton"]
+    },
+    {
+      "source": "apps/mobile/src/features/post-call/PostCallScreens.tsx",
+      "entry": "apps/mobile/src/features/post-call/PostCallScreens.tsx",
+      "action": "move-unmounted-file",
+      "beforeSha256": "948eb8a684fba9711a05358f6da4a515a19e142c5817bc6d740a149cedc33a5f",
+      "afterSha256": null,
+      "exports": [
+        "PostCallHistoryScreen",
+        "PostCallDetailScreen",
+        "PostCallSupportScreen",
+        "PostCallSupportTicketDetailScreen",
+        "PostCallSummaryScreen"
+      ]
+    },
+    {
+      "source": "apps/mobile/src/features/customer-onboarding/customer-onboarding.models.ts",
+      "entry": "apps/mobile/src/features/customer-onboarding/customer-onboarding.models.ts",
+      "action": "retire-unused-exports",
+      "beforeSha256": "34dc44384841850974fc5d18ed489b2a6aee204257b9e2bfdd6dd69dd028c3db",
+      "afterSha256": "2619fc1501d6dd95e26120ca7c602df970442819d1bbb8e1640c285035c36a68",
+      "exports": ["customerGenderOptions", "formatDateOfBirthInput"]
+    },
+    {
+      "source": "apps/mobile/src/features/data/mobileDataHooks.ts",
+      "entry": "apps/mobile/src/features/data/mobileDataHooks.ts",
+      "action": "retire-unused-exports",
+      "beforeSha256": "c36436a159cbeece93904ed56802a4a15ec92a6344119215d9cb666d67de5286",
+      "afterSha256": "a92ed7e105cc3276dceab10926d98114f4ab727de1d595e9e5cbaea6834ea497",
+      "exports": ["useHostsQuery", "useNotificationsQuery"]
+    },
+    {
+      "source": "apps/mobile/src/features/post-call/post-call.models.ts",
+      "entry": "apps/mobile/src/features/post-call/post-call.models.ts",
+      "action": "retire-unused-exports",
+      "beforeSha256": "91e9b1f80c70ff9800fa5d40eec75097be188e4914611bdb1336c31921ae32a4",
+      "afterSha256": "d1b51c4251fc1333d52c228ff9bce6781a49d0141998efeae6e783bafc5ebfa9",
+      "exports": [
+        "resolvePostCallIssueCategoryLabel",
+        "formatPostCallDateTime",
+        "resolvePostCallEndReasonLabel"
+      ]
+    },
+    {
+      "source": "apps/mobile/src/features/post-call/post-call.hooks.ts",
+      "entry": "apps/mobile/src/features/post-call/post-call.hooks.ts",
+      "action": "move-unmounted-file",
+      "beforeSha256": "b1741c1c42e5512d35ee278e482aa371838a108c26d80beebfe6e067d89bfda6",
+      "afterSha256": null,
+      "exports": [
+        "usePostCallRecordsQuery",
+        "usePostCallSupportTicketsQuery",
+        "usePostCallSupportTicketQuery",
+        "useSubmitPostCallSupportTicketMutation",
+        "useCreatePostCallEvidenceMetadata"
+      ]
+    },
+    {
+      "source": "apps/mobile/src/features/post-call/post-call.adapters.ts",
+      "entry": "apps/mobile/src/features/post-call/post-call.adapters.ts",
+      "action": "retire-unused-exports",
+      "beforeSha256": "0ee77514c5ead0927eb2efbd048b57ca8ce1ab0e150cb2085ebd585198a986db",
+      "afterSha256": "8e58c63d5a157de9dca56dda65b7a0f77d4cf705018afd5b06f2bda59834faf9",
+      "exports": [
+        "SubmitPostCallRatingInput",
+        "SubmitPostCallSupportTicketInput"
+      ]
+    },
+    {
+      "source": "apps/mobile/src/features/calls/VideoCallScreen.tsx",
+      "entry": "apps/mobile/src/features/calls/VideoCallScreen.tsx",
+      "action": "retire-unused-exports",
+      "beforeSha256": "36e6669420692b86bd81ac25dd4a4b6c50fb1ec8c1165b78f1e89480327c7e81",
+      "afterSha256": "aadb8fa2ee94f621e35ee7159f6d1d2b5738c3ae3a9c4217799bc6e9c5053052",
+      "exports": []
+    },
+    {
+      "source": "apps/mobile/src/features/calls/call-safety.ts",
+      "entry": "apps/mobile/src/features/calls/call-safety.ts",
+      "action": "retire-unused-exports",
+      "beforeSha256": "e57a350495df591e9e8d8b2673aa5dbdd46505b297afcc35937e4ded4640e78c",
+      "afterSha256": "4543bddd62691939830bb1492654ae2bac3fc69954622d871f44ff67896ed997",
+      "exports": ["blockHostAfterCall"]
+    }
+  ]
+}

@@ -41,6 +41,7 @@ export type AppRouteId =
   | 'customerProfile'
   | 'customerProfileEdit'
   | 'customerSettings'
+  | 'customerDeviceSessions'
   | 'customerLanguageSettings'
   | 'customerMotionSettings'
   | 'customerNotifications'
@@ -66,15 +67,26 @@ export type AppRouteId =
   | 'hostOnboardingApplicationStates'
   | 'hostDashboard'
   | 'hostCalls'
+  | 'hostCallDetail'
   | 'hostRecent'
   | 'hostEarnings'
+  | 'hostEarningsActivity'
   | 'hostWithdrawal'
+  | 'hostWithdrawalDetail'
   | 'hostProfile'
   | 'hostProfileEdit'
   | 'hostBankAccountAdd'
   | 'hostReferrals'
   | 'hostSettings'
+  | 'hostDeviceSessions'
+  | 'hostSupport'
+  | 'hostSupportTicket'
+  | 'hostDeleteAccount'
+  | 'hostNotifications'
+  | 'hostNotificationPreferences'
   | 'hostLeaderboard'
+  | 'hostRankDetails'
+  | 'hostRankEvent'
   | 'callIncoming'
   | 'callOutgoing'
   | 'callVoice'
@@ -102,7 +114,7 @@ export const internalOnlyRouteIds = [
   'tokenGallery',
 ] as const satisfies readonly AppRouteId[];
 
-export const isInternalOnlyRoute = (routeId: AppRouteId) =>
+const isInternalOnlyRoute = (routeId: AppRouteId) =>
   internalOnlyRouteIds.includes(
     routeId as (typeof internalOnlyRouteIds)[number],
   );
@@ -432,6 +444,14 @@ export const appRoutes = {
     path: '/(customer)/settings',
     title: 'Settings',
   },
+  customerDeviceSessions: {
+    access: customerAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'customerDeviceSessions',
+    path: '/(customer)/device-sessions',
+    title: 'Devices and sessions',
+  },
   customerLanguageSettings: {
     access: customerAccess,
     allowLoggedOutDeepLink: false,
@@ -544,6 +564,14 @@ export const appRoutes = {
     path: '/(host)/calls',
     title: 'Host calls',
   },
+  hostCallDetail: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostCallDetail',
+    path: '/(host)/calls/[callId]',
+    title: 'Call detail',
+  },
   hostDashboard: {
     access: hostAccess,
     allowLoggedOutDeepLink: true,
@@ -568,6 +596,14 @@ export const appRoutes = {
     path: '/(host)/earnings',
     title: 'Earnings',
   },
+  hostEarningsActivity: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostEarningsActivity',
+    path: '/(host)/earnings-activity',
+    title: 'Earnings activity',
+  },
   hostWithdrawal: {
     access: hostAccess,
     allowLoggedOutDeepLink: false,
@@ -576,6 +612,14 @@ export const appRoutes = {
     path: '/(host)/withdrawal',
     title: 'Withdrawal',
   },
+  hostWithdrawalDetail: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostWithdrawalDetail',
+    path: '/(host)/withdrawals/[payoutId]',
+    title: 'Withdrawal details',
+  },
   hostLeaderboard: {
     access: hostAccess,
     allowLoggedOutDeepLink: false,
@@ -583,6 +627,22 @@ export const appRoutes = {
     id: 'hostLeaderboard',
     path: '/(host)/leaderboard',
     title: 'Leaderboard',
+  },
+  hostRankDetails: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostRankDetails',
+    path: '/(host)/rank-details',
+    title: 'My level',
+  },
+  hostRankEvent: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostRankEvent',
+    path: '/(host)/rank-events/[eventId]',
+    title: 'Level update',
   },
   hostOnboardingAgreement: {
     access: hostAccess,
@@ -679,6 +739,54 @@ export const appRoutes = {
     id: 'hostSettings',
     path: '/(host)/settings',
     title: 'Settings',
+  },
+  hostDeviceSessions: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostDeviceSessions',
+    path: '/(host)/device-sessions',
+    title: 'Devices and sessions',
+  },
+  hostSupport: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostSupport',
+    path: '/(host)/support',
+    title: 'Support',
+  },
+  hostSupportTicket: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostSupportTicket',
+    path: '/(host)/support-ticket/[ticketId]',
+    title: 'Support ticket',
+  },
+  hostDeleteAccount: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostDeleteAccount',
+    path: '/(host)/delete-account',
+    title: 'Delete account',
+  },
+  hostNotifications: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostNotifications',
+    path: '/(host)/notifications',
+    title: 'Notifications',
+  },
+  hostNotificationPreferences: {
+    access: hostAccess,
+    allowLoggedOutDeepLink: false,
+    backPolicy: 'previous',
+    id: 'hostNotificationPreferences',
+    path: '/(host)/notification-preferences',
+    title: 'Notification preferences',
   },
   index: {
     access: publicAccess,
@@ -812,7 +920,14 @@ const escapeRegExp = (value: string) =>
 const dynamicRoutePatterns = routeDefinitions.map((route) => ({
   definition: route,
   pattern: new RegExp(
-    `^${escapeRegExp(route.path).replace(/\\\/\\\[[^\]]+\\\]/g, '/[^/]+')}$`,
+    `^${route.path
+      .split(/(\[[^/\]]+\])/g)
+      .map((part) =>
+        part.startsWith('[') && part.endsWith(']')
+          ? '[^/]+'
+          : escapeRegExp(part),
+      )
+      .join('')}$`,
   ),
 }));
 

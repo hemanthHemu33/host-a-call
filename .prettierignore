@@ -5,3 +5,7 @@ apps/admin/.next/
 *.tsbuildinfo
 Dockerfile
 **/Dockerfile
+**/.tmp-*/
+.tmp-*
+modem_simulator/
+initrd

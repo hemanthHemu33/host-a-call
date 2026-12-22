@@ -380,7 +380,7 @@ const createTelemetrySnapshot = (
   ...overrides,
 });
 
-export const hasNativeRemoteVideoSurface = () =>
+const hasNativeRemoteVideoSurface = () =>
   NativeRemoteVideoSurfaceComponent !== null;
 
 export const ActiveCallRemoteVideoSurface = ({

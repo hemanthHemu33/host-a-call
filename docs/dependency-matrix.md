@@ -78,7 +78,8 @@ Native project strategy as of July 17, 2026:
 
 - `apps/mobile/app.config.ts` is the native configuration source of truth.
 - `apps/mobile/android` and `apps/mobile/ios` are generated with Expo prebuild and are not kept as repository source.
-- Regenerate native projects with `pnpm prebuild:mobile`, `pnpm prebuild:mobile:android`, or `pnpm prebuild:mobile:clean` before native builds when config-plugin changes need to sync.
+- Regenerate native projects explicitly with `pnpm native:prebuild:mobile`, `pnpm native:prebuild:mobile:android`, or `pnpm native:prebuild:mobile:clean` before native builds when config-plugin changes need to sync. Preserve intentional native changes before generation; the clean variant removes the generated projects.
+- These commands replace the former `prebuild:mobile*` names. Mobile-local commands are now `native:prebuild`, `native:prebuild:android` and `native:prebuild:clean`. Keeping native generation outside automatic `prebuild` hooks prevents `pnpm build`, `pnpm build:mobile` and mobile `build` from regenerating native projects.
 
 | Package                                     | Requested range | Installed version | Reason                                                                                                                           |
 | ------------------------------------------- | --------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------- |

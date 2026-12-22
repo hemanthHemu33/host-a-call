@@ -1,43 +1,6 @@
-import {
-  getAuth,
-  signInWithPhoneNumber,
-  signOut,
-} from '@react-native-firebase/auth';
-
+import { getAuth, signInWithPhoneNumber } from '@react-native-firebase/auth';
 import { mobileRuntimeConfig } from './runtime';
 import { samvadApi } from './api';
-
-type FirebasePhoneConfirmation = {
-  confirm: (code: string) => Promise<{
-    user: {
-      getIdToken: (forceRefresh?: boolean) => Promise<string>;
-    };
-  }>;
-};
-
-let confirmation: FirebasePhoneConfirmation | null = null;
-
-const developmentOtpToken = (phoneNumber: string, code: string) =>
-  `connecto-dev-otp:${phoneNumber}:${code}`;
-
-const developmentConfirmation = (
-  phoneNumber: string,
-): FirebasePhoneConfirmation => ({
-  confirm: (code) => {
-    if (code !== mobileRuntimeConfig.dummyOtp.code) {
-      return Promise.reject(
-        new Error('Enter the development OTP shown on this screen.'),
-      );
-    }
-
-    return Promise.resolve({
-      user: {
-        getIdToken: () =>
-          Promise.resolve(developmentOtpToken(phoneNumber, code)),
-      },
-    });
-  },
-});
 
 const firebasePhoneErrorCode = (error: unknown) =>
   error !== null && typeof error === 'object' && 'code' in error
@@ -68,7 +31,6 @@ export const requestFirebasePhoneOtp = async (phoneNumber: string) => {
   if (__DEV__) console.info('[auth] Firebase OTP request started');
 
   if (mobileRuntimeConfig.dummyOtp.enabled) {
-    confirmation = developmentConfirmation(phoneNumber);
     if (__DEV__) console.info('[auth] Development OTP enabled');
     return {
       provider: 'firebase-client' as const,
@@ -82,7 +44,7 @@ export const requestFirebasePhoneOtp = async (phoneNumber: string) => {
   try {
     const reservation = await samvadApi.requestOtp(phoneNumber);
     const auth = getAuth();
-    confirmation = await signInWithPhoneNumber(auth, phoneNumber);
+    await signInWithPhoneNumber(auth, phoneNumber);
     if (__DEV__) {
       console.info('[auth] Firebase OTP request accepted', {
         elapsedMs: Date.now() - startedAt,
@@ -98,27 +60,4 @@ export const requestFirebasePhoneOtp = async (phoneNumber: string) => {
     }
     throw new Error(firebasePhoneErrorMessage(error));
   }
-};
-
-export const confirmFirebasePhoneOtp = async (code: string) => {
-  if (confirmation === null) {
-    throw new Error('The verification session expired. Request a new code.');
-  }
-
-  const startedAt = Date.now();
-  if (__DEV__) console.info('[auth] Firebase OTP confirmation started');
-  const credential = await confirmation.confirm(code);
-  confirmation = null;
-  const idToken = await credential.user.getIdToken(true);
-  if (__DEV__) {
-    console.info('[auth] Firebase OTP confirmed', {
-      elapsedMs: Date.now() - startedAt,
-    });
-  }
-  return idToken;
-};
-
-export const clearFirebasePhoneSession = async () => {
-  confirmation = null;
-  await signOut(getAuth());
 };

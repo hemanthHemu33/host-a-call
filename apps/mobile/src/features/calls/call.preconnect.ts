@@ -27,7 +27,7 @@ import type { AuthAccountStatus, MobileAuthRole } from '@/store/auth.store';
 const readParam = (value: string | string[] | undefined) =>
   Array.isArray(value) ? value[0] : value;
 
-export const outgoingCallRouteParamsSchema = z.object({
+const outgoingCallRouteParamsSchema = z.object({
   discoveryAutoConnect: z.string().optional(),
   discoveryCandidateHostIds: z.string().optional(),
   discoveryHostId: z.string().min(1).nullable().catch(null),
@@ -141,11 +141,7 @@ export const resolveCallAccountGate = (
   return { kind: 'allowed' };
 };
 
-export const microphonePermissionSchema = z.enum([
-  'denied',
-  'granted',
-  'prompt',
-]);
+const microphonePermissionSchema = z.enum(['denied', 'granted', 'prompt']);
 export type MicrophonePermissionState = z.infer<
   typeof microphonePermissionSchema
 >;
@@ -230,7 +226,7 @@ export const resolveCallPreconnect = (input: {
   };
 };
 
-export const callRingOutcomeSchema = z.enum([
+const callRingOutcomeSchema = z.enum([
   'accepted',
   'busy',
   'failed',
@@ -240,35 +236,21 @@ export const callRingOutcomeSchema = z.enum([
 ]);
 export type CallRingOutcome = z.infer<typeof callRingOutcomeSchema>;
 
-export const callVideoRequestOutcomeSchema = z.enum([
+const callVideoRequestOutcomeSchema = z.enum([
   'accepted',
   'failed',
   'pending',
   'rejected',
   'timeout',
 ]);
-export type CallVideoRequestOutcome = z.infer<
-  typeof callVideoRequestOutcomeSchema
->;
 
-export const callVideoConnectOutcomeSchema = z.enum(['connected', 'failed']);
-export type CallVideoConnectOutcome = z.infer<
-  typeof callVideoConnectOutcomeSchema
->;
+const callVideoConnectOutcomeSchema = z.enum(['connected', 'failed']);
 
-export const activeCallBackendModeSchema = z.enum(['http', 'mock']);
-export type ActiveCallBackendMode = z.infer<typeof activeCallBackendModeSchema>;
+const activeCallBackendModeSchema = z.enum(['http', 'mock']);
 
-export const activeCallMediaBridgeModeSchema = z.enum([
-  'expo',
-  'mock',
-  'native',
-]);
-export type ActiveCallMediaBridgeMode = z.infer<
-  typeof activeCallMediaBridgeModeSchema
->;
+const activeCallMediaBridgeModeSchema = z.enum(['expo', 'mock', 'native']);
 
-export const callRuntimeConfigSchema = z.object({
+const callRuntimeConfigSchema = z.object({
   activeCallBackendMode: activeCallBackendModeSchema,
   activeCallMediaBridgeMode: activeCallMediaBridgeModeSchema,
   audioMeteringEnabled: z.boolean(),
@@ -397,7 +379,7 @@ export type CallIntent = {
   status: 'created' | 'released' | 'ringing';
 };
 
-export const callIntentSchema = z.object({
+const callIntentSchema = z.object({
   createdAtIso: z.iso.datetime(),
   customerId: z.string().min(1),
   hostId: z.string().min(1),
@@ -408,7 +390,7 @@ export const callIntentSchema = z.object({
   status: z.enum(['created', 'released', 'ringing']),
 }) satisfies z.ZodType<CallIntent>;
 
-export type CreateCallIntentInput = {
+type CreateCallIntentInput = {
   customerId: string;
   host: Pick<HostSummary, 'id' | 'language'>;
   minimumRequiredBalancePaise: number;
@@ -421,7 +403,7 @@ export type CallMediaResource = {
   provider: 'expo-audio' | 'mock';
 };
 
-export type StartVoiceSessionInput = {
+type StartVoiceSessionInput = {
   host: Pick<
     HostSummary,
     | 'age'
@@ -649,7 +631,7 @@ const microphonePermissionFromNative = (
   return 'prompt';
 };
 
-export const createExpoCallMediaBridge = ({
+const createExpoCallMediaBridge = ({
   now = () => new Date(),
 }: {
   now?: () => Date;

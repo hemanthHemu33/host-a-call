@@ -29,6 +29,11 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    env: {
+      EXPO_PUBLIC_CONNECTO_ENV: 'development',
+      EXPO_PUBLIC_CONNECTO_MOCK_MODE: 'true',
+      EXPO_PUBLIC_CONNECTO_PROVIDER: 'staging',
+    },
     include: [
       'src/**/*.test.ts',
       'src/**/*.test.tsx',

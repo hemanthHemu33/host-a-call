@@ -1,27 +1,29 @@
 import { z } from 'zod';
 
 import {
+  languageSchema,
   type HostRank,
-  type HostSummary,
   type Language,
   type Money,
 } from '@connecto/domain';
 
-export const discoveryLanguageFilterSchema = z.union([
+import type { DiscoveryHost } from './discovery.types';
+
+const discoveryLanguageFilterSchema = z.union([
   z.literal('all'),
-  z.enum(['English', 'Hindi', 'Telugu', 'Tamil', 'Kannada', 'Malayalam']),
+  languageSchema,
 ]);
 export type DiscoveryLanguageFilter = z.infer<
   typeof discoveryLanguageFilterSchema
 >;
 
-export const discoveryRankFilterSchema = z.union([
+const discoveryRankFilterSchema = z.union([
   z.literal('all'),
   z.enum(['bronze', 'silver', 'gold', 'platinum', 'diamond']),
 ]);
 export type DiscoveryRankFilter = z.infer<typeof discoveryRankFilterSchema>;
 
-export const discoveryFiltersSchema = z.object({
+const discoveryFiltersSchema = z.object({
   language: discoveryLanguageFilterSchema,
   newHostsOnly: z.boolean(),
   onlineOnly: z.boolean(),
@@ -57,7 +59,7 @@ const rankWeight: Record<HostRank, number> = {
   silver: 1,
 };
 
-const availabilityWeight: Record<HostSummary['availability'], number> = {
+const availabilityWeight: Record<DiscoveryHost['availability'], number> = {
   busy: 1,
   offline: 3,
   online: 0,
@@ -65,16 +67,19 @@ const availabilityWeight: Record<HostSummary['availability'], number> = {
 };
 
 const preferredWeight = (
-  host: HostSummary,
+  host: DiscoveryHost,
   preferredLanguages: readonly Language[],
-) => (preferredLanguages.includes(host.language) ? 0 : 1);
+) =>
+  host.languages.some((language) => preferredLanguages.includes(language))
+    ? 0
+    : 1;
 
-export const supportsDiscoveryAvailability = (
-  availability: HostSummary['availability'],
+const supportsDiscoveryAvailability = (
+  availability: DiscoveryHost['availability'],
 ) => availability === 'online' || availability === 'busy';
 
 export const applyDiscoveryFilters = (
-  hosts: readonly HostSummary[],
+  hosts: readonly DiscoveryHost[],
   filters: DiscoveryFilters,
   blockedHostIds: readonly string[],
 ) =>
@@ -91,7 +96,10 @@ export const applyDiscoveryFilters = (
       return false;
     }
 
-    if (filters.language !== 'all' && host.language !== filters.language) {
+    if (
+      filters.language !== 'all' &&
+      !host.languages.includes(filters.language)
+    ) {
       return false;
     }
 
@@ -99,7 +107,7 @@ export const applyDiscoveryFilters = (
       return false;
     }
 
-    if (filters.topRated && host.rating < 4.7) {
+    if (filters.topRated && (host.rating ?? 0) < 4.7) {
       return false;
     }
 
@@ -111,7 +119,7 @@ export const applyDiscoveryFilters = (
   });
 
 export const sortDiscoveryHosts = (
-  hosts: readonly HostSummary[],
+  hosts: readonly DiscoveryHost[],
   preferredLanguages: readonly Language[],
 ) =>
   [...hosts].sort((left, right) => {
@@ -137,13 +145,15 @@ export const sortDiscoveryHosts = (
       return rankDelta;
     }
 
-    const ratingDelta = right.rating - left.rating;
+    const ratingDelta = (right.rating ?? 0) - (left.rating ?? 0);
 
     if (ratingDelta !== 0) {
       return ratingDelta;
     }
 
-    const completedDelta = right.completedCalls - left.completedCalls;
+    const completedDelta =
+      (right.completedCalls ?? right.ratingCount ?? 0) -
+      (left.completedCalls ?? left.ratingCount ?? 0);
 
     if (completedDelta !== 0) {
       return completedDelta;
@@ -153,21 +163,16 @@ export const sortDiscoveryHosts = (
   });
 
 export const hasPreferredLanguageOnlineHosts = (
-  hosts: readonly HostSummary[],
+  hosts: readonly DiscoveryHost[],
   preferredLanguages: readonly Language[],
 ) =>
   hosts.some(
     (host) =>
       host.availability === 'online' &&
-      preferredLanguages.includes(host.language),
+      host.languages.some((language) => preferredLanguages.includes(language)),
   );
 
-export const paginateDiscoveryHosts = (
-  hosts: readonly HostSummary[],
-  visibleCount: number,
-) => hosts.slice(0, visibleCount);
-
-export const getDiscoveryPriceStrip = (hosts: readonly HostSummary[]) => {
+export const getDiscoveryPriceStrip = (hosts: readonly DiscoveryHost[]) => {
   const voiceFloor = hosts.reduce<Money | null>(
     (lowest, host) =>
       lowest === null || host.voiceRate.amountPaise < lowest.amountPaise
@@ -184,9 +189,11 @@ export const getDiscoveryPriceStrip = (hosts: readonly HostSummary[]) => {
   );
   const earliestVideoMinute = hosts.reduce<number | null>(
     (earliest, host) =>
-      earliest === null || host.videoAvailableAfterMinutes < earliest
-        ? host.videoAvailableAfterMinutes
-        : earliest,
+      host.videoAvailableAfterMinutes === undefined
+        ? earliest
+        : earliest === null || host.videoAvailableAfterMinutes < earliest
+          ? host.videoAvailableAfterMinutes
+          : earliest,
     null,
   );
 

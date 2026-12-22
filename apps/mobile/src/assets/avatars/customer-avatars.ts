@@ -1,4 +1,5 @@
 import type { ImageSourcePropType } from 'react-native';
+import { mobileRuntimeConfig } from '@/config/runtime';
 
 import femaleAvatar01 from './customer/female/female_avatar_01.png';
 import femaleAvatar02 from './customer/female/female_avatar_02.png';
@@ -25,7 +26,7 @@ type CustomerGender = 'man' | 'non-binary' | 'prefer-not-to-say' | 'woman';
 
 export type CustomerAvatarGender = 'female' | 'male';
 
-export type CustomerAvatarOption = {
+type CustomerAvatarOption = {
   gender: CustomerAvatarGender;
   id: string;
   label: string;
@@ -74,7 +75,12 @@ const createAvatarOptions = (
         gender,
         id,
         label: `${gender === 'female' ? 'Female' : 'Male'} ${id}`,
-        source,
+        source:
+          mobileRuntimeConfig.providerMode === 'mock'
+            ? source
+            : {
+                uri: `${mobileRuntimeConfig.apiBaseUrl.replace(/\/$/, '')}/avatars/${gender}/${id}`,
+              },
         uri: buildCustomerAvatarUri(gender, id),
       }) satisfies CustomerAvatarOption,
   );
@@ -88,7 +94,7 @@ const femaleCustomerAvatarOptions = createAvatarOptions(
   femaleAvatarSources,
 );
 
-export const customerAvatarOptions = {
+const customerAvatarOptions = {
   female: femaleCustomerAvatarOptions,
   male: maleCustomerAvatarOptions,
 } as const satisfies Record<CustomerAvatarGender, CustomerAvatarOption[]>;

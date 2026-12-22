@@ -86,7 +86,7 @@ import {
   formatCallSafetyDuration,
   type CallSummaryEndReason,
 } from './call-safety';
-import { prePersistPostCallRecord } from '@/features/post-call/PostCallScreens';
+import { prePersistPostCallRecord } from '@/features/post-call/post-call.adapters';
 import {
   defaultVideoPreviewPosition,
   formatVideoDisconnectGraceLabel,
@@ -1310,8 +1310,8 @@ export function VideoCallScreen() {
             callId: session.callId,
             connectedDurationMs,
             customerId: session.customerId,
-            hostId: session.hostId,
-            hostName: session.hostName,
+            reportedUserId: session.hostId,
+            reportedUserName: session.hostName,
             mediaMode: 'video',
             remainingBalancePaise,
             sessionId: session.id,

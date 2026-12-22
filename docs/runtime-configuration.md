@@ -59,7 +59,6 @@ Backend private profiles are fail-fast and use:
 - `EXPO_PUBLIC_CONNECTO_CALL_VIDEO_REQUEST_OUTCOME`
 - `EXPO_PUBLIC_CONNECTO_CALL_VIDEO_REQUEST_DELAY_MS`
 - `EXPO_PUBLIC_CONNECTO_CALL_VIDEO_REQUEST_TIMEOUT_MS`
-- `EXPO_PUBLIC_CONNECTO_PAYMENT_PROVIDER`
 
 ## Admin Public Variables
 
@@ -199,8 +198,10 @@ payloads resolved by `@connecto/backend-runtime`:
 - `AGORA_APP_CERTIFICATE`: `{ "appId": "...", "appCertificate": "..." }` or
   `{ "tokenEndpoint": "https://..." }`.
 - `RAZORPAY_KEY_SECRET`: `{ "keyId": "...", "keySecret": "..." }`.
-- `PAYOUT_CLIENT_SECRET`: Cashfree client/beneficiary JSON or RazorpayX
-  key/fund-account JSON.
+- Host payouts use server-only `PAYOUT_ACCOUNT_FINGERPRINT_KEY`, `RAZORPAYX_KEY_ID`,
+  `RAZORPAYX_KEY_SECRET`, `RAZORPAYX_SOURCE_ACCOUNT`, and `RAZORPAYX_WEBHOOK_SECRET`.
+  Account validation and payout submission have separate enable flags. See
+  [Host payout integration](host-payout-integration.md) for release conditions.
 - `OBJECT_STORAGE_ACCESS_KEY`: Azure Blob account key JSON or delegated S3
   presign endpoint credentials.
 - `MODERATION_PROVIDER_SECRET`: OpenAI moderation `{ "apiKey": "..." }`.
@@ -276,8 +277,41 @@ current process.
 - The video-upgrade flow also supports a typed `/v1/calls/:callId/video-upgrade/:requestId/cancel` contract and a native `waitForRemoteVideoConnected` bridge so billing can remain on voice pricing until remote video is truly connected.
 - When the native active-call bridge is not installed, the frontend still uses the real audio-session and network-quality path, but live microphone amplitude and remote-video session signaling remain limited until the native module is present.
 
-## Payment Simulation
+## Wallet and Razorpay
 
-- `EXPO_PUBLIC_CONNECTO_PAYMENT_PROVIDER=mock` keeps checkout, callbacks, and verification frontend-only.
-- `EXPO_PUBLIC_CONNECTO_PAYMENT_PROVIDER=staging` or `production` expects a native payment SDK bridge and backend verification service behind the same typed adapter.
-- Developer scenarios drive `success`, `failure`, `pending`, `user-cancelled`, `timeout`, and `duplicate-callback` outcomes.
+- Wallet balance, transaction history, payment order creation, and payment
+  verification always use the authenticated Samvad API; the integrated runtime
+  has no frontend payment simulation mode.
+- The mobile app uses `react-native-razorpay@3.0.0`. Expo development clients
+  must be regenerated after installing or changing the native package.
+- Do not configure a Razorpay key in `EXPO_PUBLIC_*`. `POST
+/api/v1/payments/create-order` returns the public key ID for that order.
+- The backend requires `PAYMENT_PROVIDER=razorpay`, `RAZORPAY_KEY_ID`,
+  `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET`. Only the key ID may reach
+  the mobile client.
+- Use Razorpay test credentials in local/staging environments and live
+  credentials only in the production secret store. Missing configuration fails
+  closed with HTTP 503 and never credits the wallet.
+- Recharge input accepts whole rupees from ₹20 to ₹10,000 inclusive.
+
+Current M09 server configuration additionally accepts RAZORPAY_PAYMENT_REQUESTS_PER_MINUTE (integer 1–100,000; default 60). The Samvad key ID, key secret and webhook secret are separate raw strings, not the retired JSON profile above. Production disables automatic index creation and checks required financial indexes before enabling configured payments. See [M09 operations and rollout](m09-payments-operations.md).
+
+## Shared FCM provider admission
+
+Backend-only `FCM_REQUESTS_PER_MINUTE` (default 600) and
+`FCM_REQUESTS_PER_SECOND` (default 20) configure application admission, independently
+of the Firebase project's real quota. Both must be safe integers from 2–100,000;
+the second cap cannot exceed the minute cap. Do not put these settings or service
+credentials in mobile/Admin configuration.
+
+All senders for the same project must use the same database and limits. One
+constant-size project-hash record in `push_provider_budget` uses database-clock
+windows and majority writes, reserving 20% rounded up for urgent call/safety
+traffic. A mismatched worker or malformed state holds safely; no automatic reset
+authorizes extra requests. Raising limits requires a reviewed coordinated policy
+adjustment that retains current-window usage/cooldown, not deleting counters.
+Stop older unbudgeted workers before deployment and suspend sending on rollback.
+No actual environment, state, permission or provider configuration changed.
+
+See [notification integration batch 67](notifications-integration.md#shared-fcm-admission-and-retry-handling-2026-11-22-batch-67)
+for retry/cooldown semantics, rollout, limits and remaining acceptance.

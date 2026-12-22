@@ -1,76 +1,51 @@
-import { secureStorage } from '@/platform/secure-storage';
+import {
+  assertSamvadSessionVersion,
+  clearSamvadTokens,
+  getSamvadSessionVersion,
+  isSamvadSessionTokensCurrent,
+  loadSamvadTokens,
+  refreshSamvadSessionTokens,
+  saveSamvadTokens,
+} from '@/features/auth/samvad-session.storage';
 
 import { useSamvadAuthStore } from './auth-state';
 import {
   isAccountStateError,
   isUnauthorized,
   samvadApi,
+  SamvadApiError,
   type SamvadTokens,
 } from './api';
 
-const storageKey = 'connecto.samvad.tokens';
-let cachedTokens: SamvadTokens | null = null;
-
-const isTokens = (value: unknown): value is SamvadTokens => {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-
-  const candidate = value as Partial<SamvadTokens>;
-  return (
-    typeof candidate.accessToken === 'string' &&
-    candidate.accessToken.length > 0 &&
-    typeof candidate.refreshToken === 'string' &&
-    candidate.refreshToken.length > 0 &&
-    candidate.tokenType === 'Bearer'
-  );
-};
-
-export const loadSamvadTokens = async () => {
-  if (cachedTokens !== null) {
-    return cachedTokens;
-  }
-
-  const value = await secureStorage.getItemAsync(storageKey);
-
-  if (value === null) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-
-    if (!isTokens(parsed)) {
-      throw new Error('Invalid token payload.');
-    }
-
-    cachedTokens = parsed;
-    return cachedTokens;
-  } catch {
-    await secureStorage.deleteItemAsync(storageKey);
-    return null;
-  }
-};
-
-export const saveSamvadTokens = async (tokens: SamvadTokens) => {
-  cachedTokens = tokens;
-  await secureStorage.setItemAsync(storageKey, JSON.stringify(tokens));
-};
-
-export const clearSamvadTokens = async () => {
-  cachedTokens = null;
-  await secureStorage.deleteItemAsync(storageKey);
-};
+export { clearSamvadTokens, loadSamvadTokens, saveSamvadTokens };
 
 export const withSamvadTokenRefresh = async <T>(
   tokens: SamvadTokens,
   request: (accessToken: string) => Promise<T>,
 ) => {
+  const version = getSamvadSessionVersion();
+  const current = await loadSamvadTokens();
+  assertSamvadSessionVersion(version);
+  if (current === null)
+    throw new SamvadApiError(
+      'Your sign-in session expired. Please sign in again.',
+      401,
+    );
+  if (!isSamvadSessionTokensCurrent(tokens)) {
+    const error = new Error('The sign-in session changed. Please try again.');
+    error.name = 'AbortError';
+    throw error;
+  }
   try {
-    return { result: await request(tokens.accessToken), tokens };
+    const result = await request(current.accessToken);
+    const latest = await loadSamvadTokens();
+    assertSamvadSessionVersion(version);
+    return { result, tokens: latest ?? current };
   } catch (caught: unknown) {
+    assertSamvadSessionVersion(version);
     if (isAccountStateError(caught)) {
-      await clearSamvadTokens();
+      if (!(await clearSamvadTokens(version)))
+        assertSamvadSessionVersion(version);
       useSamvadAuthStore.setState({
         accountState: caught.accountState,
         session: null,
@@ -84,25 +59,34 @@ export const withSamvadTokenRefresh = async <T>(
     let refreshedTokens: SamvadTokens;
 
     try {
-      refreshedTokens = await samvadApi.refresh(tokens.refreshToken);
+      refreshedTokens = await refreshSamvadSessionTokens(
+        current,
+        version,
+        undefined,
+        samvadApi.refresh,
+      );
     } catch (refreshError: unknown) {
+      assertSamvadSessionVersion(version);
       if (isAccountStateError(refreshError)) {
+        if (!(await clearSamvadTokens(version)))
+          assertSamvadSessionVersion(version);
         useSamvadAuthStore.setState({
           accountState: refreshError.accountState,
           session: null,
         });
-      }
-      if (isUnauthorized(refreshError)) {
-        await clearSamvadTokens();
+      } else if (isUnauthorized(refreshError)) {
+        if (!(await clearSamvadTokens(version)))
+          assertSamvadSessionVersion(version);
       }
       throw refreshError;
     }
 
-    await saveSamvadTokens(refreshedTokens);
-
+    const result = await request(refreshedTokens.accessToken);
+    const latest = await loadSamvadTokens();
+    assertSamvadSessionVersion(version);
     return {
-      result: await request(refreshedTokens.accessToken),
-      tokens: refreshedTokens,
+      result,
+      tokens: latest ?? refreshedTokens,
     };
   }
 };

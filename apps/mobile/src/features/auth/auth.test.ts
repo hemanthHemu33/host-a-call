@@ -19,6 +19,7 @@ import {
   createContractBackedCustomerAuthAdapter,
   createMockCustomerAuthAdapter,
   createSamvadCustomerAuthAdapter,
+  registerOnboardingAccount,
 } from './auth.adapters';
 import {
   getNextInvalidAttemptCount,
@@ -28,6 +29,94 @@ import {
 } from './auth.models';
 
 describe('customer auth fixtures', () => {
+  const invitation = (attributionStatus: 'resolved' | 'invalid') => ({
+    code: 'SAMVAD-C-12345678' as const,
+    attributionStatus,
+    campaignLabel: attributionStatus === 'resolved' ? 'Caller rewards' : null,
+    inviterDisplayName: null,
+    landingMessage: 'Invitation status',
+    shareLink:
+      attributionStatus === 'resolved'
+        ? 'https://example.com/referral/SAMVAD-C-12345678'
+        : null,
+  });
+  it('checks a Caller invitation before retaining it as pending qualification', async () => {
+    const resolve = vi.fn(() => Promise.resolve(invitation('resolved')));
+    const adapter = createSamvadCustomerAuthAdapter(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      resolve,
+    );
+    const result = await adapter.validateReferralCode({
+      code: ' samvad-c-12345678 ',
+      phoneNumber: '',
+    });
+    expect(result).toMatchObject({
+      code: 'SAMVAD-C-12345678',
+      outcome: 'pending-qualification',
+    });
+    expect(result.message).toContain('Eligibility is confirmed during signup');
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('SAMVAD-C-12345678');
+  });
+  it('does not accept a disabled or invalid invitation', async () => {
+    const adapter = createSamvadCustomerAuthAdapter(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => Promise.resolve(invitation('invalid')),
+    );
+    await expect(
+      adapter.validateReferralCode({
+        code: 'SAMVAD-C-12345678',
+        phoneNumber: '',
+      }),
+    ).resolves.toMatchObject({ outcome: 'invalid' });
+  });
+  it.each(['SAMVAD-123456', 'invalid', 'SAMVAD-C-12345678/extra'])(
+    'rejects unsupported code %s without a lookup',
+    async (code) => {
+      const resolve = vi.fn(() => Promise.resolve(invitation('resolved')));
+      const adapter = createSamvadCustomerAuthAdapter(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        resolve,
+      );
+      await expect(
+        adapter.validateReferralCode({ code, phoneNumber: '' }),
+      ).resolves.toMatchObject({ outcome: 'invalid' });
+      expect(resolve).not.toHaveBeenCalled();
+    },
+  );
+  it('does not report a successful check when invitation service fails', async () => {
+    const error = new Error('Invitation service unavailable');
+    const adapter = createSamvadCustomerAuthAdapter(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => Promise.reject(error),
+    );
+    await expect(
+      adapter.validateReferralCode({
+        code: 'SAMVAD-C-12345678',
+        phoneNumber: '',
+      }),
+    ).rejects.toBe(error);
+  });
+  it('completes default mock onboarding without a backend registration request', async () => {
+    await expect(
+      registerOnboardingAccount({
+        dateOfBirthInput: '01/01/2000',
+        displayName: 'Caller',
+        gender: 'man',
+      }),
+    ).resolves.toBeNull();
+  });
   it('returns too-many-attempts and invalid fixture outcomes deterministically', async () => {
     const adapter = createMockCustomerAuthAdapter();
 
@@ -158,5 +247,21 @@ describe('customer auth fixtures', () => {
       resendAfterSeconds: 30,
     });
     expect(calls).toEqual(['api:+919876543210', 'firebase:+919876543210']);
+  });
+
+  it('does not ask Firebase to send when backend admission fails', async () => {
+    const send = vi.fn(() => Promise.resolve({ requestId: 'unused' }));
+    const failure = Object.assign(new Error('Please wait'), {
+      status: 429,
+      retryAfterSeconds: 30,
+    });
+    const adapter = createSamvadCustomerAuthAdapter(
+      () => Promise.reject(failure),
+      send,
+    );
+    await expect(
+      adapter.requestOtp({ phoneNumber: '+919876543210' }),
+    ).rejects.toBe(failure);
+    expect(send).not.toHaveBeenCalled();
   });
 });

@@ -20,15 +20,15 @@ and its configuration module for the complete list.
 
 ## Root commands
 
-| Command | Purpose |
-| --- | --- |
-| `npm run dev:backend` or `npm run dev:api` | Start Samvad API in watch mode |
-| `npm run dev:worker` | Start the Samvad worker in watch mode |
-| `npm run build:backend` | Build Samvad |
-| `npm run test:backend` | Run Samvad’s Jest suite serially |
-| `npm run check:backend` | Build then test Samvad |
-| `npm run infra:backend:up` | Start Samvad API and worker using its Compose file |
-| `npm run infra:backend:down` | Stop the Samvad Compose stack |
+| Command                                    | Purpose                                            |
+| ------------------------------------------ | -------------------------------------------------- |
+| `npm run dev:backend` or `npm run dev:api` | Start Samvad API in watch mode                     |
+| `npm run dev:worker`                       | Start the Samvad worker in watch mode              |
+| `npm run build:backend`                    | Build Samvad                                       |
+| `npm run test:backend`                     | Run Samvad’s Jest suite serially                   |
+| `npm run check:backend`                    | Build then test Samvad                             |
+| `npm run infra:backend:up`                 | Start Samvad API and worker using its Compose file |
+| `npm run infra:backend:down`               | Stop the Samvad Compose stack                      |
 
 The Compose file expects MongoDB and Redis to exist separately. Its default
 development connection points at the Docker host; it does not provision a

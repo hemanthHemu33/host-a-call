@@ -26,7 +26,7 @@ const cameraPermissionFromNative = (
   return permission.canAskAgain ? 'prompt' : 'denied';
 };
 
-export const createMockVideoUpgradePermissionAdapter = ({
+const createMockVideoUpgradePermissionAdapter = ({
   runtimeConfig,
 }: {
   runtimeConfig: CallRuntimeConfig;
@@ -37,7 +37,7 @@ export const createMockVideoUpgradePermissionAdapter = ({
     Promise.resolve(runtimeConfig.cameraRequestOutcome),
 });
 
-export const createNativeVideoUpgradePermissionAdapter =
+const createNativeVideoUpgradePermissionAdapter =
   (): VideoUpgradePermissionAdapter => ({
     getCameraPermission: async () =>
       cameraPermissionFromNative(await ImagePicker.getCameraPermissionsAsync()),

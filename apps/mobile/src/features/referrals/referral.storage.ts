@@ -16,52 +16,70 @@ type AsyncStorageLike = {
 
 const storage: AsyncStorageLike = AsyncStorage;
 
-let cachedReferralUiState: ReferralUiState | null = null;
+let cachedReferralUiState: { key: string; state: ReferralUiState } | null =
+  null;
+let writes: Promise<unknown> = Promise.resolve();
+const keyFor = (owner?: string) => {
+  if (owner === undefined) return referralUiStorageKey;
+  if (!/^[a-f\d]{24}$/.test(owner))
+    throw new Error('Invalid referral account.');
+  return `connecto.referrals.ui-state.v2:${owner}`;
+};
 
-export const loadReferralUiState = async () => {
-  if (cachedReferralUiState !== null) {
-    return cachedReferralUiState;
+export const loadReferralUiState = async (owner?: string) => {
+  const key = keyFor(owner);
+  if (cachedReferralUiState?.key === key) {
+    return cachedReferralUiState.state;
   }
 
-  const raw = await storage.getItem(referralUiStorageKey);
+  const raw = await storage.getItem(key);
 
   if (raw === null) {
-    cachedReferralUiState = defaultReferralUiState;
-    return cachedReferralUiState;
+    cachedReferralUiState = { key, state: defaultReferralUiState };
+    return cachedReferralUiState.state;
   }
 
   try {
     const parsed = referralUiStateSchema.parse(JSON.parse(raw) as unknown);
-    cachedReferralUiState = parsed;
+    cachedReferralUiState = { key, state: parsed };
     return parsed;
   } catch {
-    await storage.removeItem(referralUiStorageKey);
-    cachedReferralUiState = defaultReferralUiState;
-    return cachedReferralUiState;
+    await storage.removeItem(key);
+    cachedReferralUiState = { key, state: defaultReferralUiState };
+    return cachedReferralUiState.state;
   }
 };
 
-export const persistReferralUiState = async (state: ReferralUiState) => {
+const persistReferralUiState = async (
+  state: ReferralUiState,
+  owner?: string,
+) => {
+  const key = keyFor(owner);
   const parsed = referralUiStateSchema.parse(state);
-  cachedReferralUiState = parsed;
-  await storage.setItem(referralUiStorageKey, JSON.stringify(parsed));
+  await storage.setItem(key, JSON.stringify(parsed));
+  cachedReferralUiState = { key, state: parsed };
   return parsed;
 };
 
-export const markReferralCelebrationSeen = async (referralId: string) => {
-  const current = await loadReferralUiState();
-  if (current.celebratedRewardIds.includes(referralId)) {
-    return current;
-  }
+export const markReferralCelebrationSeen = (
+  referralId: string,
+  owner?: string,
+) => {
+  const work = writes.then(async () => {
+    const current = await loadReferralUiState(owner);
+    if (current.celebratedRewardIds.includes(referralId)) {
+      return current;
+    }
 
-  return persistReferralUiState({
-    celebratedRewardIds: [...current.celebratedRewardIds, referralId],
+    return persistReferralUiState(
+      {
+        celebratedRewardIds: [...current.celebratedRewardIds, referralId],
+      },
+      owner,
+    );
   });
-};
-
-export const clearReferralUiState = async () => {
-  cachedReferralUiState = null;
-  await storage.removeItem(referralUiStorageKey);
+  writes = work.catch(() => undefined);
+  return work;
 };
 
 export const resetReferralUiStateCache = () => {

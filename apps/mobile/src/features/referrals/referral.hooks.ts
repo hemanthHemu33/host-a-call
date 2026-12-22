@@ -1,4 +1,11 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { mobileRuntimeConfig } from '@/config/runtime';
+import { useAuthStore } from '@/store/auth.store';
+import { loadReferralHistoryPage } from './referral.adapters';
+import type {
+  ReferralOverview,
+  ReferralHistoryRecord,
+} from './referral.models';
 
 import {
   referralFeatureAdapter,
@@ -18,13 +25,55 @@ export const useReferralOverviewQuery = (
   customerId: string,
   ownReferralCode: string,
 ) =>
-  useQuery({
-    enabled: customerId.trim().length > 0 && ownReferralCode.trim().length > 0,
-    queryFn: () =>
-      referralFeatureAdapter.getReferralOverview({
+  useInfiniteQuery({
+    enabled:
+      customerId.trim().length > 0 &&
+      (mobileRuntimeConfig.providerMode !== 'mock' ||
+        ownReferralCode.trim().length > 0),
+    initialPageParam: null as string | null,
+    staleTime: 30000,
+    queryFn: async ({
+      pageParam,
+      signal,
+    }): Promise<{
+      overview: ReferralOverview | null;
+      items: ReferralHistoryRecord[];
+      nextCursor: string | null;
+    }> => {
+      if (pageParam !== null) {
+        const page = await loadReferralHistoryPage(
+          customerId,
+          pageParam,
+          signal,
+        );
+        return { ...page, overview: null };
+      }
+      const overview = await referralFeatureAdapter.getReferralOverview({
         customerId,
         ownReferralCode,
-      }),
+        signal,
+      });
+      return {
+        overview,
+        items: overview.history,
+        nextCursor: overview.nextCursor,
+      };
+    },
+    getNextPageParam: (page) => page.nextCursor,
+    select: (data) => {
+      const overview = data.pages[0].overview;
+      if (!overview) throw new Error('Referral overview is missing.');
+      return {
+        ...overview,
+        history: [
+          ...new Map(
+            data.pages
+              .flatMap((page) => page.items)
+              .map((row) => [row.id, row]),
+          ).values(),
+        ],
+      };
+    },
     queryKey: referralFeatureQueryKeys.overview(customerId, ownReferralCode),
   });
 
@@ -37,12 +86,14 @@ export const useReferralDetailQuery = (
     enabled:
       referralId !== null &&
       customerId.trim().length > 0 &&
-      ownReferralCode.trim().length > 0,
-    queryFn: () =>
+      (mobileRuntimeConfig.providerMode !== 'mock' ||
+        ownReferralCode.trim().length > 0),
+    queryFn: ({ signal }) =>
       referralFeatureAdapter.getReferralDetail({
         customerId,
         ownReferralCode,
         referralId: referralId ?? '',
+        signal,
       }),
     queryKey:
       referralId === null
@@ -50,11 +101,14 @@ export const useReferralDetailQuery = (
         : referralFeatureQueryKeys.detail(customerId, referralId),
   });
 
-export const useReferralUiStateQuery = () =>
-  useQuery({
+export const useReferralUiStateQuery = () => {
+  const owner = useAuthStore((state) => state.sessionId);
+  return useQuery({
+    enabled: mobileRuntimeConfig.providerMode === 'mock' || owner !== null,
     queryFn: () => referralFeatureAdapter.getUiState(),
-    queryKey: referralFeatureQueryKeys.uiState,
+    queryKey: [...referralFeatureQueryKeys.uiState, owner ?? 'mock'],
   });
+};
 
 export const useShareReferralMutation = () =>
   useMutation<ReferralShareResult, Error, ReferralShareInput>({

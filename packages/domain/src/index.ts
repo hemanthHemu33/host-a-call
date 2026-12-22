@@ -30,11 +30,7 @@ export type HostVerificationStatus =
   | 'under-review'
   | 'verified';
 export type ConnectionQuality =
-  | 'excellent'
-  | 'good'
-  | 'offline'
-  | 'poor'
-  | 'reconnecting';
+  'excellent' | 'good' | 'offline' | 'poor' | 'reconnecting';
 export type PaymentResultScenario =
   | 'duplicate-callback'
   | 'failure'
@@ -44,11 +40,7 @@ export type PaymentResultScenario =
   | 'user-cancelled';
 export type ReportHistoryScenario = 'empty' | 'open' | 'resolved';
 export type SimulationMode =
-  | 'empty'
-  | 'failure'
-  | 'offline'
-  | 'partial-data'
-  | 'success';
+  'empty' | 'failure' | 'offline' | 'partial-data' | 'success';
 
 export type DevelopmentScenario = {
   applicationStatus: HostVerificationStatus;
@@ -206,6 +198,22 @@ export type Wallet = {
   balance: Money;
   customerId: string;
   id: string;
+  debtBalance?: Money;
+  pendingCashRestoration?: Money;
+};
+
+export type WalletAccountingDetails = {
+  recoveredPaise?: number;
+  reviewPaise?: number;
+  adjustmentAmountPaise?: number;
+  debtBalanceBeforePaise?: number;
+  debtBalanceAfterPaise?: number;
+  pendingCashRestorationBeforePaise?: number;
+  pendingCashRestorationAfterPaise?: number;
+  cashRestorationForfeitedPaise?: number;
+  forfeitedRestorationConsumedPaise?: number;
+  debtRepaidPaise?: number;
+  walletCreditedPaise?: number;
 };
 
 export type Transaction = {
@@ -214,15 +222,29 @@ export type Transaction = {
   linkedCallId?: string;
   occurredAtIso: string;
   referenceId: string;
+  accounting?: WalletAccountingDetails;
   status: 'failed' | 'pending' | 'posted';
   type:
+    | 'account-closure-debit'
     | 'call-debit'
+    | 'call-refund'
+    | 'recharge-refund'
+    | 'payment-reversal'
+    | 'cash-restoration'
+    | 'cash-restoration-release'
+    | 'debt-repayment'
+    | 'debt-transfer-in'
+    | 'debt-transfer-out'
+    | 'promotional-credit'
+    | 'promotional-recovery'
     | 'referral-credit'
     | 'wallet-credit'
     | 'withdrawal-debit';
 };
 
 export type PaymentStatus =
+  | 'refund-pending'
+  | 'refunded'
   | 'cancelled'
   | 'failed'
   | 'failure'
@@ -236,6 +258,9 @@ export type Payment = {
   id: string;
   providerOrderId: string;
   status: PaymentStatus;
+  refundReason?: 'WALLET_OVERFLOW' | 'CUSTOMER_REQUEST' | null;
+  debtRepaidPaise?: number;
+  walletCreditedPaise?: number;
 };
 
 export type Withdrawal = {
@@ -432,51 +457,7 @@ export const createMockHttpClient = (
   },
 });
 
-const parseBoolean = (value: string | undefined, fallback: boolean) =>
-  value === 'true' ? true : value === 'false' ? false : fallback;
-
-export const parseMobileRuntimeConfig = (
-  input: Record<string, string | undefined>,
-) => {
-  const mockMode = parseBoolean(input.EXPO_PUBLIC_CONNECTO_MOCK_MODE, true);
-  const environment = z
-    .enum(['development', 'preview', 'production'])
-    .catch('development')
-    .parse(input.EXPO_PUBLIC_CONNECTO_ENV);
-
-  return {
-    agoraAppId: input.EXPO_PUBLIC_CONNECTO_AGORA_APP_ID?.trim() ?? '',
-    androidUpdateUrl: input.EXPO_PUBLIC_CONNECTO_ANDROID_UPDATE_URL ?? null,
-    apiBaseUrl:
-      input.EXPO_PUBLIC_CONNECTO_API_BASE_URL?.trim() ||
-      'https://api.connecto.invalid',
-    deepLinkHost:
-      input.EXPO_PUBLIC_CONNECTO_DEEP_LINK_HOST?.trim() || 'connecto.local',
-    dummyOtp: {
-      code: input.EXPO_PUBLIC_CONNECTO_DUMMY_OTP_CODE?.trim() || '246810',
-      enabled: parseBoolean(
-        input.EXPO_PUBLIC_CONNECTO_DUMMY_OTP_ENABLED,
-        mockMode,
-      ),
-    },
-    environment,
-    featureFlags: {
-      developerScenarios: environment !== 'production',
-      analyticsEnabled: false,
-      referrals: true,
-      riveEnabled: true,
-      skiaHeavyVisualsEnabled: true,
-      videoCalls: true,
-    },
-    iosUpdateUrl: input.EXPO_PUBLIC_CONNECTO_IOS_UPDATE_URL ?? null,
-    mockMode,
-    providerMode: mockMode
-      ? ('mock' as const)
-      : input.EXPO_PUBLIC_CONNECTO_PROVIDER === 'production'
-        ? ('production' as const)
-        : ('staging' as const),
-  };
-};
+export { parseMobileRuntimeConfig } from './runtime';
 
 export const fixtureMoney = (amountPaise: number): Money => ({
   amountPaise,
@@ -525,14 +506,18 @@ export const fixtureHosts: HostSummary[] = Array.from(
         index === 0
           ? 'Anjali'
           : `${hostNames[index % hostNames.length] ?? 'Host'} ${String(ordinal)}`,
-      id: index === 0 ? 'host_anjali' : `host_${String(ordinal).padStart(3, '0')}`,
+      id:
+        index === 0
+          ? 'host_anjali'
+          : `host_${String(ordinal).padStart(3, '0')}`,
       isNewHost: index > 470,
       language: hostLanguages[index % hostLanguages.length] ?? 'English',
       languages: [
         hostLanguages[index % hostLanguages.length] ?? 'English',
         'English',
       ],
-      location: index % 2 === 0 ? 'Hyderabad, Telangana' : 'Bengaluru, Karnataka',
+      location:
+        index % 2 === 0 ? 'Hyderabad, Telangana' : 'Bengaluru, Karnataka',
       rank: hostRanks[index % hostRanks.length] ?? 'silver',
       rating: 4.5 + (index % 5) / 10,
       videoAvailableAfterMinutes: 3 + (index % 3),
@@ -562,11 +547,14 @@ export const fixtureWallet: Wallet = {
 };
 
 export const fixtureCompletedCallRecord: CompletedCallRecord = {
-  customer: { displayName: fixtureCustomer.displayName, id: fixtureCustomer.id },
+  customer: {
+    displayName: fixtureCustomer.displayName,
+    id: fixtureCustomer.id,
+  },
   endedAtIso: '2026-07-16T10:05:00.000Z',
   endReason: 'customer-ended',
   finalCharge: fixtureMoney(3_200),
-  host: fixtureHosts[0] as HostSummary,
+  host: fixtureHosts[0],
   hostRankSnapshot: 'gold',
   id: 'call_1',
   mediaMode: 'voice',
@@ -647,7 +635,7 @@ export const createMockDatabase = (
   scenario: DevelopmentScenario = defaultDevelopmentScenario,
 ): MockDatabase => {
   const hostSummary = {
-    ...(fixtureHosts[0] as HostSummary),
+    ...fixtureHosts[0],
     availability: scenario.hostAvailability,
     rank: scenario.hostRank,
   };
@@ -839,12 +827,14 @@ export const createMockFrontendServices = (
     },
     call: {
       listCompletedCalls: async (_ownerId: string) => {
+        void _ownerId;
         await beforeRead();
         return listOrEmpty(database.calls).map((call) => ({ ...call }));
       },
     },
     customer: {
       getProfile: async (_customerId: string) => {
+        void _customerId;
         await beforeRead();
         return { ...database.customer };
       },
@@ -873,16 +863,22 @@ export const createMockFrontendServices = (
     },
     earnings: {
       getEarnings: async (_hostId: string) => {
+        void _hostId;
         await beforeRead();
         return { ...database.earnings };
       },
     },
     host: {
       getDashboard: async (_hostId: string): Promise<HostDashboard> => {
+        void _hostId;
         await beforeRead();
-        return { earnings: { ...database.earnings }, host: { ...database.host } };
+        return {
+          earnings: { ...database.earnings },
+          host: { ...database.host },
+        };
       },
       getProfile: async (_hostId: string) => {
+        void _hostId;
         await beforeRead();
         return { ...database.host };
       },
@@ -903,6 +899,7 @@ export const createMockFrontendServices = (
     },
     notification: {
       listNotifications: async (_customerId: string) => {
+        void _customerId;
         await beforeRead();
         return listOrEmpty(database.notifications).map((item) => ({ ...item }));
       },
@@ -925,6 +922,7 @@ export const createMockFrontendServices = (
     payment,
     referral: {
       listReferrals: async (_customerId: string) => {
+        void _customerId;
         await beforeRead();
         return listOrEmpty([
           {
@@ -936,7 +934,9 @@ export const createMockFrontendServices = (
       },
     },
     report: {
-      createReport: async (input: Omit<Report, 'createdAtIso' | 'id' | 'status'>) => {
+      createReport: async (
+        input: Omit<Report, 'createdAtIso' | 'id' | 'status'>,
+      ) => {
         await beforeRead();
         const report: Report = {
           ...input,
@@ -954,22 +954,28 @@ export const createMockFrontendServices = (
     },
     support: {
       listTickets: async (_customerId: string) => {
+        void _customerId;
         await beforeRead();
-        return listOrEmpty(database.supportTickets).map((item) => ({ ...item }));
+        return listOrEmpty(database.supportTickets).map((item) => ({
+          ...item,
+        }));
       },
     },
     wallet: {
       getWallet: async (_customerId: string) => {
+        void _customerId;
         await beforeRead();
         return { ...database.wallet, balance: { ...database.wallet.balance } };
       },
       listTransactions: async (_walletId: string) => {
+        void _walletId;
         await beforeRead();
         return listOrEmpty(database.transactions).map((item) => ({ ...item }));
       },
     },
     withdrawal: {
       listWithdrawals: async (_hostId: string) => {
+        void _hostId;
         await beforeRead();
         return listOrEmpty(database.withdrawals).map((item) => ({ ...item }));
       },
@@ -996,20 +1002,59 @@ export const createMockFrontendServices = (
 };
 
 export const createFrontendServices = (
-  _providerMode: FrontendProviderMode,
+  providerMode: FrontendProviderMode,
   options: {
     database?: MockDatabase;
     getSimulationControls?: () => DataSimulationControls;
     httpClient?: HttpClient;
   } = {},
-) => createMockFrontendServices(options);
+): FrontendServices => {
+  if (providerMode === 'mock') return createMockFrontendServices(options);
+  const unavailable = () =>
+    Promise.reject(
+      new FrontendApiError({
+        code: 'server',
+        message:
+          'This legacy feature is unavailable. Please use the connected account screens.',
+        retryable: false,
+      }),
+    );
+  return {
+    auth: { signOut: unavailable },
+    call: { listCompletedCalls: unavailable },
+    customer: {
+      getProfile: unavailable,
+      listHosts: unavailable,
+      updateProfile: unavailable,
+    },
+    earnings: { getEarnings: unavailable },
+    host: {
+      getDashboard: unavailable,
+      getProfile: unavailable,
+      updateAvailability: unavailable,
+    },
+    notification: { listNotifications: unavailable, markRead: unavailable },
+    payment: { createPayment: unavailable, verifyPayment: unavailable },
+    referral: { listReferrals: unavailable },
+    report: { createReport: unavailable, listReports: unavailable },
+    support: { listTickets: unavailable },
+    wallet: { getWallet: unavailable, listTransactions: unavailable },
+    withdrawal: {
+      listWithdrawals: unavailable,
+      requestWithdrawal: unavailable,
+    },
+  };
+};
 
-export const createFrontendAdapters = (_providerMode: FrontendProviderMode) => ({
+export const createFrontendAdapters = (providerMode: FrontendProviderMode) => ({
   calls: {
-    completeCall: async (callId: string) => ({
-      ...fixtureCompletedCallRecord,
-      id: callId,
-    }),
+    completeCall: (callId: string) =>
+      providerMode !== 'mock'
+        ? Promise.reject(new Error('Legacy call completion is unavailable.'))
+        : Promise.resolve({
+            ...fixtureCompletedCallRecord,
+            id: callId,
+          }),
   },
 });
 
@@ -1017,11 +1062,12 @@ export const mockHealthAdapter = (
   name: string,
   providerMode: FrontendProviderMode,
 ) => ({
-  getHealth: async () => ({
-    name,
-    providerMode,
-    status: 'ok' as const,
-  }),
+  getHealth: () =>
+    Promise.resolve({
+      name,
+      providerMode,
+      status: 'ok' as const,
+    }),
 });
 
 export const queryKeys = {
@@ -1047,12 +1093,7 @@ export const queryKeys = {
 };
 
 export type InvalidationScope =
-  | 'customer'
-  | 'host'
-  | 'notification'
-  | 'payment'
-  | 'wallet'
-  | 'withdrawal';
+  'customer' | 'host' | 'notification' | 'payment' | 'wallet' | 'withdrawal';
 
 export const invalidationPolicy: Record<
   InvalidationScope,
@@ -1061,21 +1102,15 @@ export const invalidationPolicy: Record<
   customer: [['customer']],
   host: [['host']],
   notification: [['notification']],
-  payment: [['wallet'], ['payment']],
-  wallet: [['wallet']],
+  payment: [['wallet'], ['payment'], ['discovery', 'home']],
+  wallet: [['wallet'], ['discovery', 'home']],
   withdrawal: [['withdrawal'], ['earnings']],
 };
 
 export type AppBootstrapState =
-  | 'bootstrapping'
-  | 'ready'
-  | 'signed-in'
-  | 'signed-out';
+  'bootstrapping' | 'ready' | 'signed-in' | 'signed-out';
 export type AppBootstrapEvent =
-  | 'bootstrap-complete'
-  | 'session-found'
-  | 'sign-in'
-  | 'sign-out';
+  'bootstrap-complete' | 'session-found' | 'sign-in' | 'sign-out';
 export const transitionAppBootstrap = (
   state: AppBootstrapState,
   event: AppBootstrapEvent,
@@ -1087,18 +1122,9 @@ export const transitionAppBootstrap = (
 };
 
 export type OutgoingCallState =
-  | 'accepted'
-  | 'cancelled'
-  | 'failed'
-  | 'idle'
-  | 'permission-check'
-  | 'ringing';
+  'accepted' | 'cancelled' | 'failed' | 'idle' | 'permission-check' | 'ringing';
 export type OutgoingCallEvent =
-  | 'cancel'
-  | 'fail'
-  | 'host-accepted'
-  | 'permission-granted'
-  | 'start';
+  'cancel' | 'fail' | 'host-accepted' | 'permission-granted' | 'start';
 export const transitionOutgoingCall = (
   state: OutgoingCallState,
   event: OutgoingCallEvent,
@@ -1181,17 +1207,9 @@ export const transitionActiveCall = (
 };
 
 export type PaymentState =
-  | 'failed'
-  | 'idle'
-  | 'order-requested'
-  | 'pending'
-  | 'success';
+  'failed' | 'idle' | 'order-requested' | 'pending' | 'success';
 export type PaymentEvent =
-  | 'fail'
-  | 'mark-pending'
-  | 'request-order'
-  | 'reset'
-  | 'succeed';
+  'fail' | 'mark-pending' | 'request-order' | 'reset' | 'succeed';
 export const transitionPayment = (
   state: PaymentState,
   event: PaymentEvent,
@@ -1204,11 +1222,7 @@ export const transitionPayment = (
   return state;
 };
 
-export type WithdrawalState =
-  | 'failed'
-  | 'idle'
-  | 'paid'
-  | 'requested';
+export type WithdrawalState = 'failed' | 'idle' | 'paid' | 'requested';
 export type WithdrawalEvent = 'fail' | 'mark-paid' | 'request' | 'reset';
 export const transitionWithdrawal = (
   state: WithdrawalState,
@@ -1222,17 +1236,9 @@ export const transitionWithdrawal = (
 };
 
 export type ReferralQualificationState =
-  | 'code-entered'
-  | 'qualified'
-  | 'rejected'
-  | 'rewarded'
-  | 'unqualified';
+  'code-entered' | 'qualified' | 'rejected' | 'rewarded' | 'unqualified';
 export type ReferralQualificationEvent =
-  | 'enter-code'
-  | 'qualify'
-  | 'reject'
-  | 'reset'
-  | 'reward';
+  'enter-code' | 'qualify' | 'reject' | 'reset' | 'reward';
 export const transitionReferralQualification = (
   state: ReferralQualificationState,
   event: ReferralQualificationEvent,

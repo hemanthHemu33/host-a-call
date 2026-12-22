@@ -1,7 +1,11 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { StatusBar } from 'expo-status-bar';
+import { isProfileMutationCancelled } from '@/features/auth/profile-request';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { FlashList } from '@shopify/flash-list';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Constants from 'expo-constants';
 import {
   ArrowLeft,
+  Bell,
   Check,
   ChevronRight,
   Clock3,
@@ -13,6 +17,7 @@ import {
   LifeBuoy,
   LogOut,
   Mail,
+  MonitorSmartphone,
   Settings,
   Share2,
   Shield,
@@ -22,7 +27,7 @@ import {
   Wallet,
 } from 'lucide-react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import {
@@ -40,9 +45,11 @@ import {
 } from '@/assets/avatars/customer-avatars';
 import {
   KeyboardScreen,
+  Screen,
   ScrollScreen,
   useResponsiveLayout,
 } from '@/components/layout';
+import { getLogicalHorizontalPadding } from '@/components/layout/responsive';
 import { Button } from '@/components/ui/controls';
 import { floatingTabBarBaseContentInset } from '@/components/ui/FloatingTabBar';
 import {
@@ -62,15 +69,33 @@ import {
   EmptyState,
   ErrorState,
   GlassSurface,
-  LegalContent,
   Skeleton,
   StatusBadge,
 } from '@/components/ui/surfaces';
+import { LegalDocumentReader } from '@/features/legal/LegalDocumentReader';
 import { ui } from '@/components/ui/theme';
+import { mobileRuntimeConfig } from '@/config/runtime';
 import type { IconComponent } from '@/components/ui/types';
 import { clearNavigationSession } from '@/navigation/navigation-store';
-import { appRoutes } from '@/navigation/routes';
+import { appRoutes, type AppRoutePath } from '@/navigation/routes';
+import {
+  pushAppRoute,
+  replaceAppRoute,
+  type AppNavigationTarget,
+} from '@/navigation/typed-navigation';
 import { useHaptics, useMotion } from '@/motion/MotionProvider';
+import type { AccountNotification } from '@/features/notifications/notifications.api';
+import { useDeviceNotificationPermission } from '@/features/notifications/notification-permission';
+import {
+  useAccountNotification,
+  useAccountNotifications,
+  useAccountNotificationPreferences,
+  useReadAccountNotification,
+  useReadAllAccountNotifications,
+  useSaveAccountNotificationPreferences,
+  useUnreadAccountNotificationCount,
+} from '@/features/notifications/notifications.hooks';
+import { hostNotificationTarget } from '@/features/notifications/HostNotificationScreens';
 import type { MotionPreference } from '@/motion/types';
 import {
   buildCustomerPreferredLanguages,
@@ -78,37 +103,50 @@ import {
 } from '@/features/customer-onboarding/customer-onboarding.models';
 import { mobileDataIds, useWalletQuery } from '@/features/data/mobileDataHooks';
 import { persistAuthSnapshot } from '@/features/auth/auth.storage';
-import { getAuthSnapshot } from '@/store/auth.store';
-import { frontendServices } from '@/services/adapters';
-
-import { customerAccountAdapter } from './customer-account.adapters';
+import { clearFirebasePhoneSession } from '@/features/auth/firebase-phone-auth';
+import { logoutCurrentSamvadSession } from '@/features/auth/auth.adapters';
+import { updateSamvadCallerProfile } from '@/features/auth/samvad-auth.api';
+import { clearSamvadTokens } from '@/features/auth/samvad-session.storage';
 import {
-  customerLegalDocuments,
+  useProfileMutationScope,
+  useProfileFormSession,
+  type ProfileMutationTask,
+} from '@/features/auth/profile-mutation-scope';
+import { getAuthSnapshot, useAuthStore } from '@/store/auth.store';
+import { frontendServices } from '@/services/adapters';
+import {
+  useBlockedUsersQuery,
+  useSafetyReportsQuery,
+  useUnblockUserMutation,
+} from '@/features/safety/safety.hooks';
+
+import {
+  clearCallerSupportDraft,
+  customerAccountAdapter,
+} from './customer-account.adapters';
+import { getSupportFaqs } from './support.api';
+import {
   defaultCustomerSupportDraft,
+  createSupportRequestKey,
+  prepareLinkedSupportDraft,
   formatCustomerDateTime,
   resolveDeleteAccountReasonLabel,
   resolveNotificationCategoryLabel,
   resolveNotificationLinkTarget,
   resolveNotificationTarget,
-  resolveReportKindLabel,
-  resolveReportStatusLabel,
   resolveSupportCategoryLabel,
   type CustomerNotificationCategory,
   type CustomerNotificationFeedItem,
   type CustomerProfileForm,
-  type CustomerSupportAttachment,
   type CustomerSupportCategory,
   type CustomerSupportDraft,
   type LegalDocumentKey,
   type NotificationPreferences,
 } from './customer-account.models';
 import {
-  useBlockedHostsQuery,
-  useCreateSupportAttachmentMutation,
   useCustomerNotificationFeedQuery,
   useCustomerNotificationPreferencesQuery,
   useCustomerProfileSettingsQuery,
-  useCustomerReportHistoryQuery,
   useCustomerSupportDraftQuery,
   useCustomerSupportTicketQuery,
   useCustomerSupportTicketsQuery,
@@ -117,9 +155,9 @@ import {
   useMarkNotificationReadMutation,
   useRequestDeleteAccountMutation,
   useTriggerLocalNotificationPreviewMutation,
-  useUnblockHostMutation,
   useUpdateNotificationPreferencesMutation,
   invalidateCustomerAccountQueries,
+  callerProfileKey,
 } from './customer-account.hooks';
 
 const supportCategoryOptions = [
@@ -195,20 +233,10 @@ type RouterController = {
   replace: ReturnType<typeof useRouter>['replace'];
 };
 
-type RouteTarget =
-  | string
-  | {
-      params?: Record<string, string>;
-      pathname: string;
-    };
+type RouteTarget = AppNavigationTarget;
 
-const pushRoute = (router: RouterController, route: RouteTarget) => {
-  router.push(route);
-};
-
-const replaceRoute = (router: RouterController, route: RouteTarget) => {
-  router.replace(route);
-};
+const pushRoute = pushAppRoute;
+const replaceRoute = replaceAppRoute;
 
 const routeWithReturnTo = (
   route: RouteTarget,
@@ -229,10 +257,10 @@ const routeWithReturnTo = (
 
 const returnToRouteOr = (
   router: RouterController,
-  fallback: string,
+  fallback: AppRoutePath,
   returnTo: string | string[] | undefined,
 ) => {
-  replaceRoute(router, readParam(returnTo) ?? fallback);
+  replaceRoute(router, readParam(returnTo) ?? fallback, fallback);
 };
 
 const returnToCustomerProfile = (router: RouterController) => {
@@ -411,29 +439,6 @@ function LanguageChip({
         {label}
       </Text>
     </Pressable>
-  );
-}
-
-function AttachmentRow({
-  attachment,
-  onRemove,
-}: {
-  attachment: CustomerSupportAttachment;
-  onRemove?: () => void;
-}) {
-  return (
-    <Card style={styles.attachmentCard}>
-      <View style={styles.flex}>
-        <Text style={styles.rowTitle}>{attachment.fileName}</Text>
-        <Text style={styles.helper}>
-          {attachment.sizeLabel} •{' '}
-          {formatCustomerDateTime(attachment.capturedAtIso)}
-        </Text>
-      </View>
-      {onRemove === undefined ? null : (
-        <Button compact onPress={onRemove} title="Remove" variant="ghost" />
-      )}
-    </Card>
   );
 }
 
@@ -817,12 +822,21 @@ export function CustomerSettingsScreen({
   const { motionPreference } = useMotion();
   const [logoutVisible, setLogoutVisible] = useState(false);
   const signOutMutation = useMutation({
-    mutationFn: () => frontendServices.auth.signOut(),
-    onSuccess: async () => {
+    mutationFn: async () => {
+      if (mobileRuntimeConfig.providerMode === 'mock') {
+        await frontendServices.auth.signOut();
+      } else {
+        await logoutCurrentSamvadSession();
+      }
+    },
+    onSettled: async () => {
       const route = clearNavigationSession();
-      await persistAuthSnapshot(getAuthSnapshot());
-      await invalidateCustomerAccountQueries(queryClient);
-      replaceRoute(router, route);
+      try {
+        await persistAuthSnapshot(getAuthSnapshot());
+      } finally {
+        queryClient.clear();
+        replaceRoute(router, route);
+      }
     },
   });
 
@@ -860,6 +874,30 @@ export function CustomerSettingsScreen({
           title="Motion"
         />
         <MenuRow
+          icon={Bell}
+          onPress={() => {
+            pushRoute(
+              router,
+              settingsRoute === appRoutes.hostSettings.path
+                ? appRoutes.hostNotifications.path
+                : appRoutes.customerNotifications.path,
+            );
+          }}
+          title="Notifications"
+        />
+        <MenuRow
+          icon={MonitorSmartphone}
+          onPress={() => {
+            pushRoute(
+              router,
+              settingsRoute === appRoutes.hostSettings.path
+                ? appRoutes.hostDeviceSessions.path
+                : appRoutes.customerDeviceSessions.path,
+            );
+          }}
+          title="Devices and sessions"
+        />
+        <MenuRow
           icon={FileText}
           onPress={() => {
             pushRoute(
@@ -884,7 +922,12 @@ export function CustomerSettingsScreen({
           onPress={() => {
             pushRoute(
               router,
-              routeWithReturnTo(appRoutes.customerSupport.path, settingsRoute),
+              routeWithReturnTo(
+                settingsRoute === appRoutes.hostSettings.path
+                  ? appRoutes.hostSupport.path
+                  : appRoutes.customerSupport.path,
+                settingsRoute,
+              ),
             );
           }}
           title="FAQs"
@@ -903,7 +946,9 @@ export function CustomerSettingsScreen({
             pushRoute(
               router,
               routeWithReturnTo(
-                appRoutes.customerDeleteAccount.path,
+                settingsRoute === appRoutes.hostSettings.path
+                  ? appRoutes.hostDeleteAccount.path
+                  : appRoutes.customerDeleteAccount.path,
                 settingsRoute,
               ),
             );
@@ -921,7 +966,9 @@ export function CustomerSettingsScreen({
           <ShieldCheck color={ui.color.status.success} size={22} />
           <Text style={styles.safeFooterText}>100% Safe and Private</Text>
         </View>
-        <Text style={styles.versionText}>Version: 1.5.6 (20250175)</Text>
+        <Text style={styles.versionText}>
+          Version: {Constants.expoConfig?.version ?? 'Development'}
+        </Text>
       </View>
       <ConfirmationDialog
         confirmLabel="Log out"
@@ -1012,6 +1059,20 @@ export function CustomerMotionSettingsScreen() {
 }
 
 export function CustomerProfileEditScreen() {
+  const auth = useProfileFormSession();
+  return (
+    <CustomerProfileEditForm
+      key={`${auth.userId ?? 'signed-out'}:${auth.role ?? 'signed-out'}:${String(auth.version)}`}
+      sessionVersion={auth.version}
+    />
+  );
+}
+
+function CustomerProfileEditForm({
+  sessionVersion,
+}: {
+  sessionVersion: number;
+}) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { readableContentWidth } = useResponsiveLayout();
@@ -1019,6 +1080,11 @@ export function CustomerProfileEditScreen() {
   const [form, setForm] = useState<CustomerProfileForm | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const customer = profileQuery.data;
+  const profileScope = useProfileMutationScope(
+    customer?.id ?? null,
+    'customer',
+    sessionVersion,
+  );
   const initialForm =
     customer === undefined
       ? null
@@ -1033,9 +1099,41 @@ export function CustomerProfileEditScreen() {
         } satisfies CustomerProfileForm);
   const activeForm = form ?? initialForm;
   const submitMutation = useMutation({
-    mutationFn: async (currentForm: CustomerProfileForm) => {
+    retry: false,
+    mutationFn: async ({
+      form: currentForm,
+      task,
+    }: {
+      form: CustomerProfileForm;
+      task: ProfileMutationTask;
+    }) => {
+      task.assertCurrent();
       if (customer === undefined) {
         throw new Error('Profile data is not ready.');
+      }
+
+      if (mobileRuntimeConfig.providerMode !== 'mock') {
+        if (useAuthStore.getState().sessionId !== customer.id)
+          throw new Error('Your account changed. Reopen Profile.');
+        const result = await task.request((token, signal) =>
+          updateSamvadCallerProfile(
+            token,
+            {
+              displayName: currentForm.displayName.trim(),
+              avatarUri:
+                currentForm.profileImageUri ??
+                resolveProfileAvatarUri(
+                  customer.profileImageUri,
+                  customer.gender,
+                ),
+              preferredLanguages: customer.preferredLanguages,
+            },
+            signal,
+          ),
+        );
+        if (result.user.id !== customer.id)
+          throw new Error('Your account changed. Reopen Profile.');
+        return;
       }
 
       const dateOfBirthIso = customer.dateOfBirthIso;
@@ -1056,13 +1154,25 @@ export function CustomerProfileEditScreen() {
         }),
       });
     },
-    onSuccess: async (customer) => {
-      queryClient.setQueryData(
-        queryKeys.customer.profile(mobileDataIds.customerId),
-        customer,
-      );
-      await invalidateCustomerAccountQueries(queryClient);
+    onSuccess: async (updatedCustomer, { task }) => {
+      task.assertCurrent();
+      if (mobileRuntimeConfig.providerMode === 'mock') {
+        queryClient.setQueryData(
+          queryKeys.customer.profile(mobileDataIds.customerId),
+          updatedCustomer,
+        );
+      } else {
+        await queryClient.invalidateQueries({
+          queryKey: callerProfileKey(customer?.id ?? null),
+        });
+      }
+      task.assertCurrent();
+      await invalidateCustomerAccountQueries(queryClient, task.userId);
+      task.assertCurrent();
       returnToCustomerProfile(router);
+    },
+    onSettled: (_data, _error, { task }) => {
+      task.finish();
     },
   });
 
@@ -1131,7 +1241,8 @@ export function CustomerProfileEditScreen() {
             }
 
             setSubmitError(null);
-            submitMutation.mutate(activeForm);
+            const task = profileScope.begin();
+            if (task) submitMutation.mutate({ form: activeForm, task });
           }}
           testID="profile-save"
           title="Save changes"
@@ -1243,7 +1354,8 @@ export function CustomerProfileEditScreen() {
         </Text>
       </Card>
       {submitError === null ? null : <InlineError message={submitError} />}
-      {submitMutation.isError ? (
+      {submitMutation.isError &&
+      !isProfileMutationCancelled(submitMutation.error) ? (
         <InlineError
           message={normalizeApiError(submitMutation.error).message}
         />
@@ -1253,6 +1365,20 @@ export function CustomerProfileEditScreen() {
 }
 
 export function CustomerLanguageSettingsScreen() {
+  const auth = useProfileFormSession();
+  return (
+    <CustomerLanguageSettingsForm
+      key={`${auth.userId ?? 'signed-out'}:${auth.role ?? 'signed-out'}:${String(auth.version)}`}
+      sessionVersion={auth.version}
+    />
+  );
+}
+
+function CustomerLanguageSettingsForm({
+  sessionVersion,
+}: {
+  sessionVersion: number;
+}) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const haptics = useHaptics();
@@ -1262,11 +1388,13 @@ export function CustomerLanguageSettingsScreen() {
   >(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const customer = profileQuery.data;
+  const profileScope = useProfileMutationScope(
+    customer?.id ?? null,
+    'customer',
+    sessionVersion,
+  );
   const initialPrimaryLanguage =
-    customer === undefined
-      ? null
-      : (customer.preferredLanguages[0] ??
-        customerOnboardingLanguageOptions[0].language);
+    customer === undefined ? null : (customer.preferredLanguages[0] ?? null);
   const activePrimaryLanguage = primaryLanguage ?? initialPrimaryLanguage;
   const languageOptions = languageCardOrder
     .map((language) =>
@@ -1282,11 +1410,41 @@ export function CustomerLanguageSettingsScreen() {
     activePrimaryLanguage !== null &&
     activePrimaryLanguage !== initialPrimaryLanguage;
   const saveMutation = useMutation({
-    mutationFn: async () => {
+    retry: false,
+    mutationFn: async (task: ProfileMutationTask) => {
+      task.assertCurrent();
       if (customer === undefined || activePrimaryLanguage === null) {
         throw new Error('Choose a primary language before saving.');
       }
 
+      if (mobileRuntimeConfig.providerMode !== 'mock') {
+        if (useAuthStore.getState().sessionId !== customer.id)
+          throw new Error('Your account changed. Reopen Profile.');
+        const result = await task.request((token, signal) =>
+          updateSamvadCallerProfile(
+            token,
+            {
+              displayName: customer.displayName,
+              avatarUri:
+                customer.profileImageUri ??
+                resolveProfileAvatarUri(
+                  customer.profileImageUri,
+                  customer.gender,
+                ),
+              preferredLanguages: [
+                activePrimaryLanguage,
+                ...customer.preferredLanguages.filter(
+                  (language) => language !== activePrimaryLanguage,
+                ),
+              ],
+            },
+            signal,
+          ),
+        );
+        if (result.user.id !== customer.id)
+          throw new Error('Your account changed. Reopen Profile.');
+        return;
+      }
       return frontendServices.customer.updateProfile({
         customerId: customer.id,
         profile: buildCustomerProfileUpdate({
@@ -1302,13 +1460,25 @@ export function CustomerLanguageSettingsScreen() {
         }),
       });
     },
-    onSuccess: async (customer) => {
-      queryClient.setQueryData(
-        queryKeys.customer.profile(mobileDataIds.customerId),
-        customer,
-      );
-      await invalidateCustomerAccountQueries(queryClient);
+    onSuccess: async (updatedCustomer, task) => {
+      task.assertCurrent();
+      if (mobileRuntimeConfig.providerMode === 'mock') {
+        queryClient.setQueryData(
+          queryKeys.customer.profile(mobileDataIds.customerId),
+          updatedCustomer,
+        );
+      } else {
+        await queryClient.invalidateQueries({
+          queryKey: callerProfileKey(customer?.id ?? null),
+        });
+      }
+      task.assertCurrent();
+      await invalidateCustomerAccountQueries(queryClient, task.userId);
+      task.assertCurrent();
       returnToCustomerProfile(router);
+    },
+    onSettled: (_data, _error, task) => {
+      task.finish();
     },
   });
 
@@ -1332,11 +1502,7 @@ export function CustomerLanguageSettingsScreen() {
     );
   }
 
-  if (
-    profileQuery.isPending ||
-    customer === undefined ||
-    activePrimaryLanguage === null
-  ) {
+  if (profileQuery.isPending || customer === undefined) {
     return (
       <ScrollScreen testID="customer-language-settings-loading">
         <BackHeader
@@ -1360,7 +1526,8 @@ export function CustomerLanguageSettingsScreen() {
           loading={saveMutation.isPending}
           onPress={() => {
             setSubmitError(null);
-            saveMutation.mutate();
+            const task = profileScope.begin();
+            if (task) saveMutation.mutate(task);
           }}
           testID="language-save"
           title="Save Changes"
@@ -1448,7 +1615,8 @@ export function CustomerLanguageSettingsScreen() {
         })}
       </View>
       {submitError === null ? null : <InlineError message={submitError} />}
-      {saveMutation.isError ? (
+      {saveMutation.isError &&
+      !isProfileMutationCancelled(saveMutation.error) ? (
         <InlineError message={normalizeApiError(saveMutation.error).message} />
       ) : null}
     </KeyboardScreen>
@@ -1502,18 +1670,73 @@ function NotificationRow({
   );
 }
 
+const customerNotificationRoute = {
+  home: 'customerHome',
+  wallet: 'customerAddMoney',
+  calls: 'customerCalls',
+  profile: 'customerProfile',
+  referrals: 'customerReferrals',
+  support: 'customerSupport',
+  'support-ticket': 'customerSupportTicket',
+  'privacy-safety': 'customerPrivacySafety',
+  'report-history': 'customerReportHistory',
+} as const;
+
+const toCustomerNotification = (
+  item: AccountNotification,
+  customerId: string,
+): CustomerNotificationFeedItem | null => {
+  const destination =
+    item.destination as keyof typeof customerNotificationRoute;
+  if (!(destination in customerNotificationRoute)) {
+    return null;
+  }
+  return {
+    ...item,
+    customerId,
+    destination,
+    source: 'domain',
+    targetRouteId: customerNotificationRoute[destination],
+    targetParams:
+      item.resourceId && destination === 'support-ticket'
+        ? { ticketId: item.resourceId }
+        : item.resourceId && destination === 'calls'
+          ? { callId: item.resourceId }
+          : {},
+  };
+};
+
 export function CustomerNotificationCenterScreen() {
   const router = useRouter();
   const haptics = useHaptics();
-  const notificationsQuery = useCustomerNotificationFeedQuery();
-  const markReadMutation = useMarkNotificationReadMutation();
-  const markAllMutation = useMarkAllNotificationsReadMutation();
+  const accountId = useAuthStore((state) => state.sessionId) ?? 'signed-out';
+  const mockMode = mobileRuntimeConfig.providerMode === 'mock';
+  const mockQuery = useCustomerNotificationFeedQuery();
+  const liveQuery = useAccountNotifications();
+  const countQuery = useUnreadAccountNotificationCount();
+  const mockRead = useMarkNotificationReadMutation();
+  const liveRead = useReadAccountNotification();
+  const mockReadAll = useMarkAllNotificationsReadMutation();
+  const liveReadAll = useReadAllAccountNotifications();
   const previewMutation = useTriggerLocalNotificationPreviewMutation();
-
-  const unreadCount =
-    notificationsQuery.data?.filter(
-      (notification) => notification.readAtIso === null,
-    ).length ?? 0;
+  const items = mockMode
+    ? mockQuery.data
+    : liveQuery.data?.flatMap((item) => {
+        const mapped = toCustomerNotification(item, accountId);
+        return mapped ? [mapped] : [];
+      });
+  const invalidCount =
+    liveQuery.data?.length && items ? liveQuery.data.length - items.length : 0;
+  const unreadCount = mockMode
+    ? (items?.filter((item) => item.readAtIso === null).length ?? 0)
+    : (countQuery.data ?? 0);
+  const notificationsQuery = {
+    data: items,
+    error: mockMode ? mockQuery.error : liveQuery.error,
+    isError: mockMode ? mockQuery.isError : liveQuery.isError,
+    isPending: mockMode ? mockQuery.isPending : liveQuery.isPending,
+    refetch: mockMode ? mockQuery.refetch : liveQuery.refetch,
+  };
 
   return (
     <ScrollScreen testID="customer-notifications-screen">
@@ -1523,51 +1746,74 @@ export function CustomerNotificationCenterScreen() {
         }}
         title="Notifications"
       />
-      <Banner
-        message="Local mock alerts use Expo notification payloads that route through the in-app notification boundary."
-        title="Notification routing"
-        tone="info"
-      />
-      <SectionHeader
-        {...(unreadCount === 0 ? {} : { actionLabel: 'Mark all read' })}
-        onAction={() => {
-          markAllMutation.mutate();
-        }}
-        title="Local preview"
-      />
-      <View style={styles.languageWrap}>
-        {previewNotificationCategories.map((category) => (
-          <LanguageChip
-            key={category}
-            label={`Preview ${resolveNotificationCategoryLabel(category)}`}
-            onPress={() => {
-              previewMutation.mutate(category, {
-                onSuccess: () => {
-                  haptics.selection();
-                },
-              });
-            }}
-            selected={false}
-            testID={`preview-notification-${category}`}
+      {mockMode ? (
+        <>
+          <Banner
+            message="Local mock alerts use Expo notification payloads."
+            title="Notification routing"
+            tone="info"
           />
-        ))}
-      </View>
-      {markAllMutation.isError ? (
+          <SectionHeader title="Local preview" />
+          <View style={styles.languageWrap}>
+            {previewNotificationCategories.map((category) => (
+              <LanguageChip
+                key={category}
+                label={`Preview ${resolveNotificationCategoryLabel(category)}`}
+                onPress={() => {
+                  previewMutation.mutate(category, {
+                    onSuccess: () => {
+                      haptics.selection();
+                    },
+                  });
+                }}
+                selected={false}
+                testID={`preview-notification-${category}`}
+              />
+            ))}
+          </View>
+        </>
+      ) : null}
+      {(mockMode ? mockReadAll.isError : liveReadAll.isError) ? (
         <InlineError
-          message={normalizeApiError(markAllMutation.error).message}
+          message={
+            normalizeApiError(mockMode ? mockReadAll.error : liveReadAll.error)
+              .message
+          }
         />
+      ) : null}
+      {invalidCount > 0 ? (
+        <InlineError message="Some notifications could not be opened. Please refresh or contact support." />
       ) : null}
       <SectionHeader
         subtitle={`${String(unreadCount)} unread`}
         title="Notification centre"
+        actionLabel="Preferences"
+        onAction={() => {
+          pushRoute(router, appRoutes.customerNotificationPreferences.path);
+        }}
       />
+      {unreadCount > 0 ? (
+        <Button
+          title="Mark all read"
+          onPress={() => {
+            if (mockMode) mockReadAll.mutate();
+            else liveReadAll.mutate();
+          }}
+        />
+      ) : null}
       <QueryCardState
-        emptyMessage="Local previews and account updates will appear here."
+        emptyMessage="Your account updates will appear here."
         emptyTitle="No notifications"
         query={notificationsQuery}
       >
         {(items) => (
           <View style={styles.stack}>
+            {items.length === 0 ? (
+              <EmptyState
+                title="No notifications"
+                message="Your account updates will appear here."
+              />
+            ) : null}
             {items.map((item) => (
               <NotificationRow
                 item={item}
@@ -1588,27 +1834,39 @@ export function CustomerNotificationCenterScreen() {
                     return;
                   }
 
-                  markReadMutation.mutate(item.id, {
-                    onSuccess: () => {
-                      navigate();
-                    },
-                  });
+                  if (mockMode)
+                    mockRead.mutate(item.id, { onSettled: navigate });
+                  else liveRead.mutate(item.id, { onSettled: navigate });
                 }}
               />
             ))}
           </View>
         )}
       </QueryCardState>
+      {!mockMode && liveQuery.hasNextPage ? (
+        <Button
+          loading={liveQuery.isFetchingNextPage}
+          title="Load more"
+          onPress={() => {
+            void liveQuery.fetchNextPage();
+          }}
+        />
+      ) : null}
     </ScrollScreen>
   );
 }
 
 export function CustomerNotificationPreferencesScreen() {
   const router = useRouter();
-  const profileQuery = useCustomerProfileSettingsQuery();
-  const preferencesQuery = useCustomerNotificationPreferencesQuery();
+  const { permission, enable } = useDeviceNotificationPermission();
+  const mockMode = mobileRuntimeConfig.providerMode === 'mock';
+  const mockPreferences = useCustomerNotificationPreferencesQuery();
+  const livePreferences = useAccountNotificationPreferences();
+  const preferencesQuery = mockMode ? mockPreferences : livePreferences;
   const [draft, setDraft] = useState<NotificationPreferences | null>(null);
-  const saveMutation = useUpdateNotificationPreferencesMutation();
+  const mockSave = useUpdateNotificationPreferencesMutation();
+  const liveSave = useSaveAccountNotificationPreferences();
+  const saveMutation = mockMode ? mockSave : liveSave;
   const activeDraft = draft ?? preferencesQuery.data ?? null;
 
   if (preferencesQuery.isError) {
@@ -1653,7 +1911,18 @@ export function CustomerNotificationPreferencesScreen() {
         <Button
           loading={saveMutation.isPending}
           onPress={() => {
-            saveMutation.mutate(activeDraft);
+            if (mockMode)
+              mockSave.mutate(activeDraft, {
+                onSuccess: () => {
+                  setDraft(null);
+                },
+              });
+            else
+              liveSave.mutate(activeDraft, {
+                onSuccess: () => {
+                  setDraft(null);
+                },
+              });
           }}
           testID="notification-preferences-save"
           title="Save preferences"
@@ -1668,10 +1937,18 @@ export function CustomerNotificationPreferencesScreen() {
         title="Notification preferences"
       />
       <Banner
-        message={`System permission is currently ${profileQuery.data?.notificationPermission ?? 'unknown'}. Category switches below are local product preferences and do not promise delivery if the system permission stays denied.`}
+        message={`System permission is currently ${permission}. Push alerts require device permission as well as the categories selected below.`}
         title="System status"
         tone="info"
       />
+      {permission === 'denied' ? (
+        <Button
+          title="Enable device alerts"
+          onPress={() => {
+            void enable();
+          }}
+        />
+      ) : null}
       <Card style={styles.cardStack}>
         <Text style={styles.cardTitle}>Categories</Text>
         <SwitchRow
@@ -1744,6 +2021,28 @@ export function CustomerNotificationPreferencesScreen() {
           testID="pref-support"
           value={activeDraft.support}
         />
+        <SwitchRow
+          label="Platform updates"
+          onValueChange={(value) => {
+            setDraft((current) => ({
+              ...(current ?? activeDraft),
+              platform: value,
+            }));
+          }}
+          testID="pref-platform"
+          value={activeDraft.platform}
+        />
+        <SwitchRow
+          label="Offers"
+          onValueChange={(value) => {
+            setDraft((current) => ({
+              ...(current ?? activeDraft),
+              offers: value,
+            }));
+          }}
+          testID="pref-offers"
+          value={activeDraft.offers}
+        />
       </Card>
       {saveMutation.isError ? (
         <InlineError message={normalizeApiError(saveMutation.error).message} />
@@ -1754,8 +2053,8 @@ export function CustomerNotificationPreferencesScreen() {
 
 export function CustomerPrivacySafetyScreen() {
   const router = useRouter();
-  const blockedHostsQuery = useBlockedHostsQuery();
-  const reportsQuery = useCustomerReportHistoryQuery();
+  const blockedHostsQuery = useBlockedUsersQuery();
+  const reportsQuery = useSafetyReportsQuery();
 
   return (
     <ScrollScreen testID="customer-privacy-safety-screen">
@@ -1766,23 +2065,21 @@ export function CustomerPrivacySafetyScreen() {
         title="Privacy & safety"
       />
       <Banner
-        message="Blocking hides hosts from discovery on this device. Reporting creates a review trail without promising an immediate outcome."
+        message="Blocking applies to your account across devices and prevents future calls. Reports go to the safety team for review."
         title="Safety tools"
         tone="warning"
       />
-      <Card style={styles.cardStack}>
-        <Text style={styles.cardTitle}>Privacy controls</Text>
-        <Text style={styles.helper}>
-          Notification preferences, support drafts, and account requests persist
-          locally through SecureStore-compatible storage in this frontend-only
-          stage.
-        </Text>
-      </Card>
       <SectionHeader title="Safety history" />
       <View style={styles.stack}>
         <MenuRow
           description="Review currently blocked hosts and unblock them if you want them to return to discovery."
-          meta={`${String(blockedHostsQuery.data?.length ?? 0)} blocked`}
+          meta={
+            blockedHostsQuery.isError
+              ? 'Unavailable'
+              : blockedHostsQuery.isPending
+                ? 'Loading'
+                : `${String(blockedHostsQuery.data?.length ?? 0)}${blockedHostsQuery.hasNextPage ? '+' : ''} blocked`
+          }
           onPress={() => {
             pushRoute(
               router,
@@ -1796,7 +2093,15 @@ export function CustomerPrivacySafetyScreen() {
         />
         <MenuRow
           description="See every submitted customer report and whether it is open, reviewing, resolved, or dismissed."
-          meta={`${String(reportsQuery.data?.length ?? 0)} reports`}
+          meta={
+            reportsQuery.isError
+              ? 'Unavailable'
+              : reportsQuery.isPending
+                ? 'Loading'
+                : reportsQuery.data
+                  ? `${String(reportsQuery.data.pages[0]?.items.length ?? 0)} recent reports`
+                  : 'View reports'
+          }
           onPress={() => {
             pushRoute(
               router,
@@ -1829,64 +2134,125 @@ export function CustomerPrivacySafetyScreen() {
 export function CustomerBlockedUsersScreen() {
   const router = useRouter();
   const haptics = useHaptics();
-  const blockedHostsQuery = useBlockedHostsQuery();
-  const unblockMutation = useUnblockHostMutation();
+  const blockedHostsQuery = useBlockedUsersQuery();
+  const unblockMutation = useUnblockUserMutation();
+  const { gutter } = useResponsiveLayout();
+  const insets = useSafeAreaInsets();
 
   return (
-    <ScrollScreen testID="customer-blocked-hosts-screen">
-      <BackHeader
-        onPress={() => {
-          returnToPrivacySafety(router);
+    <Screen
+      contentStyle={[{ paddingVertical: 0 }, getLogicalHorizontalPadding(0)]}
+    >
+      <FlashList
+        testID="customer-blocked-hosts-screen"
+        data={blockedHostsQuery.data ?? []}
+        keyExtractor={(host) => host.userId}
+        contentContainerStyle={{
+          ...getLogicalHorizontalPadding(gutter),
+          paddingTop: ui.spacing[5],
+          paddingBottom: ui.spacing[8] + insets.bottom,
         }}
-        title="Blocked hosts"
-      />
-      <QueryCardState
-        emptyMessage="Blocking from discovery or in-call safety actions will list hosts here."
-        emptyTitle="No blocked hosts"
-        query={blockedHostsQuery}
-      >
-        {(blockedHosts) => (
-          <View style={styles.stack}>
-            {blockedHosts.map((host) => (
-              <Card key={host.hostId} style={styles.cardStack}>
-                <View style={styles.listRowHeader}>
-                  <View style={styles.flex}>
-                    <Text style={styles.rowTitle}>{host.displayName}</Text>
-                    <Text style={styles.helper}>
-                      {host.language} • {host.rank} • {host.availability}
-                    </Text>
-                  </View>
-                  <Button
-                    compact
-                    disabled={unblockMutation.isPending}
-                    onPress={() => {
-                      unblockMutation.mutate(host.hostId, {
-                        onSuccess: () => {
-                          haptics.selection();
-                        },
-                      });
-                    }}
-                    title="Unblock"
-                    variant="secondary"
-                  />
-                </View>
-              </Card>
-            ))}
-          </View>
+        ItemSeparatorComponent={() => (
+          <View style={{ height: ui.spacing[5] }} />
         )}
-      </QueryCardState>
-      {unblockMutation.isError ? (
-        <InlineError
-          message={normalizeApiError(unblockMutation.error).message}
-        />
-      ) : null}
-    </ScrollScreen>
+        ListHeaderComponent={
+          <View style={{ paddingBottom: ui.spacing[5] }}>
+            <BackHeader
+              onPress={() => {
+                returnToPrivacySafety(router);
+              }}
+              title="Blocked hosts"
+            />
+          </View>
+        }
+        ListEmptyComponent={
+          blockedHostsQuery.isPending ? (
+            <Card>
+              <Skeleton lines={5} />
+            </Card>
+          ) : blockedHostsQuery.isError ? (
+            <ErrorState
+              title="Could not load"
+              message={normalizeApiError(blockedHostsQuery.error).message}
+              onRetry={() => {
+                void blockedHostsQuery.refetch();
+              }}
+            />
+          ) : (
+            <EmptyState
+              title="No blocked hosts"
+              message="Hosts you block will appear here."
+            />
+          )
+        }
+        renderItem={({ item: host }) => (
+          <Card style={styles.cardStack}>
+            <View style={styles.listRowHeader}>
+              <View style={styles.flex}>
+                <Text style={styles.rowTitle}>{host.displayName}</Text>
+                <Text style={styles.helper}>
+                  Blocked from discovery and future calls
+                </Text>
+              </View>
+              <Button
+                compact
+                disabled={unblockMutation.isPending}
+                onPress={() => {
+                  unblockMutation.mutate(host.userId, {
+                    onSuccess: () => {
+                      haptics.selection();
+                    },
+                  });
+                }}
+                title="Unblock"
+                variant="secondary"
+              />
+            </View>
+          </Card>
+        )}
+        onEndReachedThreshold={0.5}
+        onEndReached={() => {
+          if (
+            blockedHostsQuery.hasNextPage &&
+            !blockedHostsQuery.isFetchingNextPage &&
+            !blockedHostsQuery.isFetchNextPageError
+          )
+            void blockedHostsQuery.fetchNextPage({ cancelRefetch: false });
+        }}
+        ListFooterComponent={
+          <View style={{ gap: ui.spacing[5], paddingTop: ui.spacing[5] }}>
+            {blockedHostsQuery.isFetchingNextPage ? (
+              <Card>
+                <Skeleton lines={2} />
+              </Card>
+            ) : null}
+            {blockedHostsQuery.isFetchNextPageError ? (
+              <ErrorState
+                title="Could not load more blocked hosts"
+                message="Your loaded hosts are still available. Please try again."
+                onRetry={() => {
+                  void blockedHostsQuery.fetchNextPage({
+                    cancelRefetch: false,
+                  });
+                }}
+              />
+            ) : null}
+            {unblockMutation.isError ? (
+              <InlineError
+                message={normalizeApiError(unblockMutation.error).message}
+              />
+            ) : null}
+          </View>
+        }
+      />
+    </Screen>
   );
 }
 
 export function CustomerReportHistoryScreen() {
   const router = useRouter();
-  const reportsQuery = useCustomerReportHistoryQuery();
+  const reportsQuery = useSafetyReportsQuery();
+  const reports = reportsQuery.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
     <ScrollScreen testID="customer-report-history-screen">
@@ -1896,89 +2262,204 @@ export function CustomerReportHistoryScreen() {
         }}
         title="Report history"
       />
-      <QueryCardState
-        emptyMessage="Reports submitted from discovery, calls, or support follow-up will appear here."
-        emptyTitle="No reports yet"
-        query={reportsQuery}
-      >
-        {(reports) => (
-          <View style={styles.stack}>
-            {reports.map((report) => (
-              <Card key={report.id} style={styles.cardStack}>
-                <View style={styles.listRowHeader}>
-                  <View style={styles.flex}>
-                    <Text style={styles.rowTitle}>
-                      {resolveReportKindLabel(report.kind)}
-                    </Text>
-                    <Text style={styles.helper}>{report.description}</Text>
-                    <Text style={styles.helper}>
-                      Target: {report.targetId} •{' '}
-                      {formatCustomerDateTime(report.createdAtIso)}
-                    </Text>
-                  </View>
-                  <StatusBadge
-                    label={resolveReportStatusLabel(report.status)}
-                    tone={
-                      report.status === 'resolved'
-                        ? 'success'
-                        : report.status === 'dismissed'
-                          ? 'info'
-                          : 'warning'
-                    }
-                  />
+      {reportsQuery.isPending ? (
+        <Card>
+          <Skeleton lines={4} />
+        </Card>
+      ) : null}
+      {reportsQuery.isError ? (
+        <ErrorState
+          title="Could not load reports"
+          message="Please try again."
+          onRetry={() => void reportsQuery.refetch()}
+        />
+      ) : null}
+      {!reportsQuery.isPending &&
+      !reportsQuery.isError &&
+      reports.length === 0 ? (
+        <EmptyState
+          title="No reports yet"
+          message="Safety reports you submit will appear here."
+        />
+      ) : null}
+      {reports.length > 0 ? (
+        <View style={styles.stack}>
+          {reports.map((report) => (
+            <Card key={report.id} style={styles.cardStack}>
+              <View style={styles.listRowHeader}>
+                <View style={styles.flex}>
+                  <Text style={styles.rowTitle}>
+                    {report.category.replace(/_/g, ' ').toLowerCase()}
+                  </Text>
+                  <Text style={styles.helper}>{report.description}</Text>
+                  <Text style={styles.helper}>
+                    Submitted {formatCustomerDateTime(report.createdAt)}
+                  </Text>
                 </View>
-              </Card>
-            ))}
-          </View>
-        )}
-      </QueryCardState>
+                <StatusBadge
+                  label={
+                    report.status === 'INVESTIGATING'
+                      ? 'Reviewing'
+                      : report.status.toLowerCase()
+                  }
+                  tone={
+                    report.status === 'RESOLVED'
+                      ? 'success'
+                      : report.status === 'DISMISSED'
+                        ? 'info'
+                        : 'warning'
+                  }
+                />
+              </View>
+            </Card>
+          ))}
+        </View>
+      ) : null}
+      {reportsQuery.hasNextPage ? (
+        <Button
+          title="Load more reports"
+          loading={reportsQuery.isFetchingNextPage}
+          onPress={() => void reportsQuery.fetchNextPage()}
+        />
+      ) : null}
+      {reportsQuery.isFetchNextPageError ? (
+        <InlineError message="More reports could not be loaded. Try again." />
+      ) : null}
     </ScrollScreen>
   );
 }
 
-export function CustomerSupportCenterScreen() {
+export function CustomerSupportCenterScreen({
+  role = 'customer',
+}: { role?: 'customer' | 'host' } = {}) {
+  const session = useProfileFormSession();
+  return (
+    <CustomerSupportCenterForm
+      key={`${session.userId ?? 'signed-out'}:${session.role ?? 'signed-out'}:${String(session.version)}:${role}`}
+      role={role}
+      sessionVersion={session.version}
+    />
+  );
+}
+
+function CustomerSupportCenterForm({
+  role,
+  sessionVersion,
+}: {
+  role: 'customer' | 'host';
+  sessionVersion: number;
+}) {
+  const supportRoute =
+    role === 'host'
+      ? appRoutes.hostSupport.path
+      : appRoutes.customerSupport.path;
+  const ticketRoute =
+    role === 'host'
+      ? appRoutes.hostSupportTicket.path
+      : appRoutes.customerSupportTicket.path;
+  const profileRoute =
+    role === 'host'
+      ? appRoutes.hostProfile.path
+      : appRoutes.customerProfile.path;
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const haptics = useHaptics();
+  const customerId =
+    useAuthStore((state) => state.sessionId) ??
+    (mobileRuntimeConfig.providerMode === 'mock'
+      ? mobileDataIds.customerId
+      : '');
+  const submissionScope = useProfileMutationScope(
+    customerId,
+    role,
+    sessionVersion,
+  );
   const params = useLocalSearchParams<{
     callId?: string | string[];
+    issue?: string | string[];
     returnTo?: string | string[];
   }>();
   const linkedCallId = readParam(params.callId) ?? null;
+  const issue = readParam(params.issue);
   const ticketsQuery = useCustomerSupportTicketsQuery();
+  const faqsQuery = useQuery({
+    queryKey: ['support', 'faqs', role],
+    queryFn: ({ signal }) => getSupportFaqs(signal),
+  });
   const draftQuery = useCustomerSupportDraftQuery();
-  const createAttachmentMutation = useCreateSupportAttachmentMutation();
-  const initialDraft =
-    draftQuery.data === undefined
-      ? null
-      : ({
-          ...draftQuery.data,
-          category: draftQuery.data.category,
-          linkedCallId: linkedCallId ?? draftQuery.data.linkedCallId,
-        } satisfies CustomerSupportDraft);
+  const initialDraft = useMemo(() => {
+    if (draftQuery.data === undefined) return null;
+    return prepareLinkedSupportDraft(draftQuery.data, linkedCallId, issue);
+  }, [draftQuery.data, issue, linkedCallId]);
   const submitMutation = useMutation({
-    mutationFn: (draft: CustomerSupportDraft) =>
-      customerAccountAdapter.submitSupportTicket(
-        mobileDataIds.customerId,
+    retry: false,
+    mutationFn: async ({
+      draft,
+      task,
+    }: {
+      draft: CustomerSupportDraft;
+      task: ProfileMutationTask;
+    }) => {
+      task.assertCurrent();
+      await customerAccountAdapter.saveSupportDraft(task.userId, draft);
+      task.assertCurrent();
+      const ticket = await customerAccountAdapter.submitSupportTicket(
+        task.userId,
         draft,
-      ),
-    onSuccess: async (ticket) => {
-      await customerAccountAdapter.saveSupportDraft(
-        mobileDataIds.customerId,
-        defaultCustomerSupportDraft,
+        task.signal,
       );
+      task.assertCurrent();
+      return ticket;
+    },
+    onSuccess: async (ticket, { task }) => {
+      task.assertCurrent();
+      if (saveTimeoutRef.current !== null) {
+        clearTimeout(saveTimeoutRef.current as number);
+        saveTimeoutRef.current = null;
+      }
+      latestDraftRef.current = null;
+      setDraft(null);
+      try {
+        await customerAccountAdapter.saveSupportDraft(
+          task.userId,
+          defaultCustomerSupportDraft,
+        );
+      } catch (error) {
+        task.assertCurrent();
+        setDraftSaveError(normalizeApiError(error).message);
+      }
+      task.assertCurrent();
+      await invalidateCustomerAccountQueries(
+        queryClient,
+        task.userId,
+        ticket.id,
+      );
+      task.assertCurrent();
+      haptics.success();
       replaceRoute(router, {
         params: {
-          returnTo: appRoutes.customerSupport.path,
+          returnTo: supportRoute,
           ticketId: ticket.id,
         },
-        pathname: appRoutes.customerSupportTicket.path,
+        pathname: ticketRoute,
       });
+    },
+    onError: (error, { task }) => {
+      if (task.isCurrent() && !isProfileMutationCancelled(error))
+        haptics.reject();
+    },
+    onSettled: (_data, _error, { task }) => {
+      task.finish();
     },
   });
   const [draft, setDraft] = useState<CustomerSupportDraft | null>(null);
+  const [draftSaveError, setDraftSaveError] = useState<string | null>(null);
   const saveTimeoutRef = useRef<unknown>(null);
+  const latestDraftRef = useRef<CustomerSupportDraft | null>(null);
   const activeDraft = draft ?? initialDraft;
 
   useEffect(() => {
+    latestDraftRef.current = draft;
     if (draft === null) {
       return;
     }
@@ -1988,12 +2469,16 @@ export function CustomerSupportCenterScreen() {
     }
 
     saveTimeoutRef.current = setTimeout(() => {
-      void customerAccountAdapter.saveSupportDraft(
-        mobileDataIds.customerId,
-        draft,
-      );
+      void customerAccountAdapter
+        .saveSupportDraft(customerId, draft)
+        .then(() => {
+          setDraftSaveError(null);
+        })
+        .catch((cause: unknown) => {
+          setDraftSaveError(normalizeApiError(cause).message);
+        });
       saveTimeoutRef.current = null;
-    }, 120);
+    }, 500);
 
     return () => {
       if (saveTimeoutRef.current !== null) {
@@ -2001,18 +2486,36 @@ export function CustomerSupportCenterScreen() {
         saveTimeoutRef.current = null;
       }
     };
-  }, [draft]);
+  }, [customerId, draft]);
+
+  useEffect(
+    () => () => {
+      if (latestDraftRef.current !== null) {
+        void customerAccountAdapter
+          .saveSupportDraft(customerId, latestDraftRef.current)
+          .catch(() => undefined);
+      }
+    },
+    [customerId],
+  );
+
+  if (customerId === '') {
+    return (
+      <ScrollScreen testID="customer-support-signed-out">
+        <ErrorState
+          title="Sign in to contact support"
+          message="Your support tickets are available after you sign in."
+        />
+      </ScrollScreen>
+    );
+  }
 
   if (draftQuery.isError) {
     return (
       <ScrollScreen testID="customer-support-error">
         <BackHeader
           onPress={() => {
-            returnToRouteOr(
-              router,
-              appRoutes.customerProfile.path,
-              params.returnTo,
-            );
+            returnToRouteOr(router, profileRoute, params.returnTo);
           }}
           title="Support"
         />
@@ -2032,11 +2535,7 @@ export function CustomerSupportCenterScreen() {
       <ScrollScreen testID="customer-support-loading">
         <BackHeader
           onPress={() => {
-            returnToRouteOr(
-              router,
-              appRoutes.customerProfile.path,
-              params.returnTo,
-            );
+            returnToRouteOr(router, profileRoute, params.returnTo);
           }}
           title="Support"
         />
@@ -2053,7 +2552,8 @@ export function CustomerSupportCenterScreen() {
         <Button
           loading={submitMutation.isPending}
           onPress={() => {
-            submitMutation.mutate(activeDraft);
+            const task = submissionScope.begin();
+            if (task) submitMutation.mutate({ draft: activeDraft, task });
           }}
           testID="support-submit"
           title={submitMutation.isError ? 'Retry submission' : 'Submit ticket'}
@@ -2063,14 +2563,35 @@ export function CustomerSupportCenterScreen() {
     >
       <BackHeader
         onPress={() => {
-          returnToRouteOr(
-            router,
-            appRoutes.customerProfile.path,
-            params.returnTo,
-          );
+          if (linkedCallId !== null && router.canGoBack()) {
+            router.back();
+            return;
+          }
+          returnToRouteOr(router, profileRoute, params.returnTo);
         }}
         title="Support"
       />
+      <SectionHeader title="FAQs" />
+      {faqsQuery.isPending ? (
+        <Card>
+          <Skeleton lines={4} />
+        </Card>
+      ) : null}
+      {faqsQuery.isError ? (
+        <ErrorState
+          title="Could not load FAQs"
+          message="Try again to load help."
+          onRetry={() => {
+            void faqsQuery.refetch();
+          }}
+        />
+      ) : null}
+      {faqsQuery.data?.map((faq) => (
+        <Card key={faq.id}>
+          <Text style={styles.cardTitle}>{faq.question}</Text>
+          <Text style={styles.helper}>{faq.answer}</Text>
+        </Card>
+      ))}
       <SectionHeader
         subtitle="Drafts persist locally so temporary submission failures do not lose your work."
         title="New ticket"
@@ -2083,13 +2604,17 @@ export function CustomerSupportCenterScreen() {
         />
       )}
       <TextField
+        editable={!submitMutation.isPending}
+        helperText={`${String(activeDraft.subject.length)}/120 characters`}
         label="Subject"
+        maxLength={120}
         onChangeText={(value) => {
           setDraft(
             (current) =>
               ({
                 ...(current ?? activeDraft),
                 subject: value,
+                idempotencyKey: createSupportRequestKey(),
               }) satisfies CustomerSupportDraft,
           );
         }}
@@ -2102,7 +2627,12 @@ export function CustomerSupportCenterScreen() {
         <View accessibilityRole="radiogroup" style={styles.optionStack}>
           {supportCategoryOptions.map((option) => (
             <RadioCard
-              description={option.description}
+              description={
+                role === 'host' && option.category === 'payments'
+                  ? 'Earnings, bank or UPI verification, and withdrawals.'
+                  : option.description
+              }
+              disabled={submitMutation.isPending}
               key={option.category}
               label={resolveSupportCategoryLabel(option.category)}
               onPress={() => {
@@ -2111,6 +2641,7 @@ export function CustomerSupportCenterScreen() {
                     ({
                       ...(current ?? activeDraft),
                       category: option.category,
+                      idempotencyKey: createSupportRequestKey(),
                     }) satisfies CustomerSupportDraft,
                 );
               }}
@@ -2121,14 +2652,17 @@ export function CustomerSupportCenterScreen() {
         </View>
       </Card>
       <TextArea
-        helperText="Explain what happened, when it happened, and any steps that reproduce it."
+        editable={!submitMutation.isPending}
+        helperText={`Explain what happened and when. ${String(activeDraft.body.length)}/4000 characters`}
         label="Details"
+        maxLength={4000}
         onChangeText={(value) => {
           setDraft(
             (current) =>
               ({
                 ...(current ?? activeDraft),
                 body: value,
+                idempotencyKey: createSupportRequestKey(),
               }) satisfies CustomerSupportDraft,
           );
         }}
@@ -2148,115 +2682,93 @@ export function CustomerSupportCenterScreen() {
           />
         </>
       ) : null}
-      <Card style={styles.cardStack}>
-        <Text style={styles.cardTitle}>Attachments metadata</Text>
-        <Text style={styles.helper}>
-          This stage stores attachment metadata only, not media bytes.
-        </Text>
-        <Button
-          icon={FileText}
-          loading={createAttachmentMutation.isPending}
-          onPress={() => {
-            createAttachmentMutation.mutate(
-              { linkedCallId: activeDraft.linkedCallId },
-              {
-                onSuccess: (attachment) => {
-                  setDraft(
-                    (current) =>
-                      ({
-                        ...(current ?? activeDraft),
-                        attachments: [
-                          ...(current ?? activeDraft).attachments,
-                          attachment,
-                        ],
-                      }) satisfies CustomerSupportDraft,
-                  );
-                },
-              },
-            );
-          }}
-          testID="support-add-attachment"
-          title="Add attachment metadata"
-          variant="secondary"
-        />
-      </Card>
-      {activeDraft.attachments.length === 0 ? null : (
-        <View style={styles.stack}>
-          {activeDraft.attachments.map((attachment) => (
-            <AttachmentRow
-              attachment={attachment}
-              key={attachment.attachmentId}
-              onRemove={() => {
-                setDraft(
-                  (current) =>
-                    ({
-                      ...(current ?? activeDraft),
-                      attachments: (current ?? activeDraft).attachments.filter(
-                        (item) => item.attachmentId !== attachment.attachmentId,
-                      ),
-                    }) satisfies CustomerSupportDraft,
-                );
-              }}
-            />
-          ))}
-        </View>
-      )}
+      {draftSaveError ? (
+        <InlineError message={`Draft could not be saved: ${draftSaveError}`} />
+      ) : null}
       <SectionHeader title="Existing tickets" />
       <QueryCardState
         emptyMessage="Submitted tickets will appear here after creation."
         emptyTitle="No support tickets"
         query={ticketsQuery}
       >
-        {(tickets) => (
-          <View style={styles.stack}>
-            {tickets.map((ticket) => (
-              <GlassSurface
-                contentStyle={styles.glassPressableContent}
-                key={ticket.id}
-                radius={ui.radii.xl}
-                shadow="soft"
-                style={styles.listRowCard}
-                variant="standard"
-              >
-                <Pressable
-                  accessibilityLabel={`Open support ticket ${ticket.ticketReference}`}
-                  accessibilityRole="button"
-                  onPress={() => {
-                    pushRoute(router, {
-                      params: {
-                        returnTo: appRoutes.customerSupport.path,
-                        ticketId: ticket.id,
-                      },
-                      pathname: appRoutes.customerSupportTicket.path,
-                    });
-                  }}
-                  style={({ pressed }) => [
-                    styles.listRowPressable,
-                    pressed ? styles.pressed : null,
-                  ]}
-                  testID={`support-ticket-${ticket.id}`}
+        {(tickets) =>
+          tickets.length === 0 ? (
+            <EmptyState
+              title="No support tickets"
+              message="Submitted tickets will appear here."
+            />
+          ) : (
+            <View style={styles.stack}>
+              {tickets.map((ticket) => (
+                <GlassSurface
+                  contentStyle={styles.glassPressableContent}
+                  key={ticket.id}
+                  radius={ui.radii.xl}
+                  shadow="soft"
+                  style={styles.listRowCard}
+                  variant="standard"
                 >
-                  <View style={styles.listRowHeader}>
-                    <View style={styles.flex}>
-                      <Text style={styles.rowTitle}>{ticket.subject}</Text>
-                      <Text style={styles.helper}>
-                        {resolveSupportCategoryLabel(ticket.category)} •{' '}
-                        {formatCustomerDateTime(ticket.updatedAtIso)}
-                      </Text>
+                  <Pressable
+                    accessibilityLabel={`Open support ticket ${ticket.ticketReference}`}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      pushRoute(router, {
+                        params: {
+                          returnTo: supportRoute,
+                          ticketId: ticket.id,
+                        },
+                        pathname: ticketRoute,
+                      });
+                    }}
+                    style={({ pressed }) => [
+                      styles.listRowPressable,
+                      pressed ? styles.pressed : null,
+                    ]}
+                    testID={`support-ticket-${ticket.id}`}
+                  >
+                    <View style={styles.listRowHeader}>
+                      <View style={styles.flex}>
+                        <Text style={styles.rowTitle}>{ticket.subject}</Text>
+                        <Text style={styles.helper}>
+                          {resolveSupportCategoryLabel(ticket.category)} •{' '}
+                          {formatCustomerDateTime(ticket.updatedAtIso)}
+                        </Text>
+                      </View>
+                      <StatusBadge
+                        label={ticket.status}
+                        tone={
+                          ticket.status === 'closed' ? 'success' : 'warning'
+                        }
+                      />
                     </View>
-                    <StatusBadge label={ticket.status} tone="warning" />
-                  </View>
-                </Pressable>
-              </GlassSurface>
-            ))}
-          </View>
-        )}
+                  </Pressable>
+                </GlassSurface>
+              ))}
+            </View>
+          )
+        }
       </QueryCardState>
+      {ticketsQuery.hasNextPage ? (
+        <Button
+          title="Load more tickets"
+          loading={ticketsQuery.isFetchingNextPage}
+          onPress={() => void ticketsQuery.fetchNextPage()}
+        />
+      ) : null}
+      {ticketsQuery.isFetchNextPageError ? (
+        <InlineError message="More tickets could not be loaded. Try again." />
+      ) : null}
     </KeyboardScreen>
   );
 }
 
-export function CustomerSupportTicketDetailScreen() {
+export function CustomerSupportTicketDetailScreen({
+  role = 'customer',
+}: { role?: 'customer' | 'host' } = {}) {
+  const supportRoute =
+    role === 'host'
+      ? appRoutes.hostSupport.path
+      : appRoutes.customerSupport.path;
   const router = useRouter();
   const params = useLocalSearchParams<{
     returnTo?: string | string[];
@@ -2269,11 +2781,7 @@ export function CustomerSupportTicketDetailScreen() {
     <ScrollScreen testID="customer-support-ticket-detail-screen">
       <BackHeader
         onPress={() => {
-          returnToRouteOr(
-            router,
-            appRoutes.customerSupport.path,
-            params.returnTo,
-          );
+          returnToRouteOr(router, supportRoute, params.returnTo);
         }}
         title="Support ticket"
       />
@@ -2290,7 +2798,10 @@ export function CustomerSupportTicketDetailScreen() {
                   <Text style={styles.cardTitle}>{ticket.subject}</Text>
                   <Text style={styles.helper}>{ticket.body}</Text>
                 </View>
-                <StatusBadge label={ticket.status} tone="warning" />
+                <StatusBadge
+                  label={ticket.status}
+                  tone={ticket.status === 'closed' ? 'success' : 'warning'}
+                />
               </View>
               <Text style={styles.helper}>
                 Reference: {ticket.ticketReference}
@@ -2304,21 +2815,18 @@ export function CustomerSupportTicketDetailScreen() {
               <Text style={styles.helper}>
                 Updated: {formatCustomerDateTime(ticket.updatedAtIso)}
               </Text>
-              <Text style={styles.helper}>Source: {ticket.source}</Text>
+              {ticket.resolution ? (
+                <Text style={styles.helper}>
+                  Resolution: {ticket.resolution}
+                </Text>
+              ) : null}
             </Card>
-            {ticket.attachments.length === 0 ? null : (
-              <Card style={styles.cardStack}>
-                <Text style={styles.cardTitle}>Attachments metadata</Text>
-                <View style={styles.stack}>
-                  {ticket.attachments.map((attachment) => (
-                    <AttachmentRow
-                      attachment={attachment}
-                      key={attachment.attachmentId}
-                    />
-                  ))}
-                </View>
-              </Card>
-            )}
+            <Button
+              title="Refresh status"
+              variant="secondary"
+              loading={ticketQuery.isFetching}
+              onPress={() => void ticketQuery.refetch()}
+            />
             <View style={styles.inlineActionRow}>
               {ticket.linkedCallId === null ? null : (
                 <Button
@@ -2327,9 +2835,18 @@ export function CustomerSupportTicketDetailScreen() {
                     pushRoute(router, {
                       params: {
                         callId: ticket.linkedCallId ?? '',
-                        returnTo: supportTicketReturnPath(ticketId),
+                        returnTo:
+                          role === 'host'
+                            ? appRoutes.hostSupportTicket.path.replace(
+                                '[ticketId]',
+                                encodeURIComponent(ticketId ?? ''),
+                              )
+                            : supportTicketReturnPath(ticketId),
                       },
-                      pathname: appRoutes.customerCallDetail.path,
+                      pathname:
+                        role === 'host'
+                          ? appRoutes.hostCallDetail.path
+                          : appRoutes.customerCallDetail.path,
                     });
                   }}
                   title="Open call"
@@ -2344,12 +2861,56 @@ export function CustomerSupportTicketDetailScreen() {
   );
 }
 
+const deletionMoney = (paise: number) =>
+  new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(paise / 100);
+
 export function CustomerDeleteAccountScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const haptics = useHaptics();
+  const callerId = useAuthStore((state) => state.sessionId);
   const walletQuery = useWalletQuery();
-  const deleteAccountQuery = useDeleteAccountStateQuery();
-  const requestDeleteMutation = useRequestDeleteAccountMutation();
+  const deleteAccountQuery = useDeleteAccountStateQuery(
+    callerId ?? mobileDataIds.customerId,
+  );
+  const requestDeleteMutation = useRequestDeleteAccountMutation(
+    callerId ?? mobileDataIds.customerId,
+    async () => {
+      const cleanup = await Promise.allSettled([
+        callerId ? clearCallerSupportDraft(callerId) : Promise.resolve(),
+        clearSamvadTokens(),
+        clearFirebasePhoneSession(),
+      ]);
+      if (cleanup.some((result) => result.status === 'rejected')) {
+        console.warn(
+          'Some local Caller account data could not be cleared after closure.',
+        );
+      }
+      const route = clearNavigationSession();
+      try {
+        await persistAuthSnapshot(getAuthSnapshot());
+      } catch {
+        console.warn(
+          'Could not persist signed-out state after Caller account closure.',
+        );
+      }
+      queryClient.clear();
+      haptics.success();
+      replaceRoute(router, route);
+    },
+  );
   const [confirmVisible, setConfirmVisible] = useState(false);
+  const eligibleDeletionState =
+    deleteAccountQuery.data &&
+    'cashBalancePaise' in deleteAccountQuery.data &&
+    deleteAccountQuery.data.status === 'eligible'
+      ? deleteAccountQuery.data
+      : null;
 
   return (
     <ScrollScreen testID="customer-delete-account-screen">
@@ -2360,7 +2921,11 @@ export function CustomerDeleteAccountScreen() {
         title="Delete account"
       />
       <Banner
-        message="Account deletion is irreversible. Support history, legal access, and wallet visibility stay available only until the request is accepted."
+        message={
+          mobileRuntimeConfig.providerMode === 'mock'
+            ? 'Account deletion is irreversible. Support history, legal access, and wallet visibility stay available only until the request is accepted.'
+            : 'Account deletion is permanent. Your access ends immediately. Remaining wallet money and promotional credit will be forfeited without a refund. Required financial records are retained.'
+        }
         title="Read before continuing"
         tone="warning"
       />
@@ -2394,6 +2959,7 @@ export function CustomerDeleteAccountScreen() {
                     <Banner
                       key={reason}
                       message={resolveDeleteAccountReasonLabel(
+                        reason,
                         walletQuery.data?.balance,
                       )}
                       title={reason}
@@ -2401,37 +2967,51 @@ export function CustomerDeleteAccountScreen() {
                     />
                   ))}
                 </View>
-                <View style={styles.inlineActionRow}>
-                  <Button
-                    icon={Wallet}
-                    onPress={() => {
-                      pushRoute(
-                        router,
-                        routeWithReturnTo(
-                          appRoutes.customerAddMoney.path,
-                          appRoutes.customerDeleteAccount.path,
-                        ),
-                      );
-                    }}
-                    title="Open add money"
-                    variant="secondary"
-                  />
-                </View>
+                {state.reasons.includes('wallet-balance') && (
+                  <View style={styles.inlineActionRow}>
+                    <Button
+                      icon={Wallet}
+                      onPress={() => {
+                        pushRoute(
+                          router,
+                          routeWithReturnTo(
+                            appRoutes.customerAddMoney.path,
+                            appRoutes.customerDeleteAccount.path,
+                          ),
+                        );
+                      }}
+                      title="Open add money"
+                      variant="secondary"
+                    />
+                  </View>
+                )}
               </Card>
             ) : (
               <Card style={styles.cardStack}>
                 <Text style={styles.cardTitle}>Deletion available</Text>
                 <Text style={styles.helper}>
-                  No unresolved wallet balance is currently preventing a
-                  deletion request.
+                  {mobileRuntimeConfig.providerMode === 'mock'
+                    ? 'No unresolved wallet balance is currently preventing a deletion request.'
+                    : `Cash: ${deletionMoney(state.cashBalancePaise ?? 0)}. Promotional credit: ${deletionMoney(state.promotionalBalancePaise ?? 0)}. Both amounts will be forfeited without a refund.${(state.pendingCashRestorationPaise ?? 0) > 0 ? ` Pending cash restoration: ${deletionMoney(state.pendingCashRestorationPaise ?? 0)} will also be forfeited.` : ''}${(state.debtBalancePaise ?? 0) > 0 ? ` Chargeback debt of ${deletionMoney(state.debtBalancePaise ?? 0)} remains due after deletion and carries into a new account registered with the same phone number.` : ''}`}
                 </Text>
+                {mobileRuntimeConfig.providerMode !== 'mock' && (
+                  <Text style={styles.helper}>
+                    If an unfinished checkout is captured after closure, that
+                    payment will also be forfeited and will not restore your
+                    wallet.
+                  </Text>
+                )}
                 <Button
                   icon={Trash2}
                   loading={requestDeleteMutation.isPending}
                   onPress={() => {
                     setConfirmVisible(true);
                   }}
-                  title="Request account deletion"
+                  title={
+                    mobileRuntimeConfig.providerMode === 'mock'
+                      ? 'Request account deletion'
+                      : 'Delete account'
+                  }
                   variant="destructive"
                 />
               </Card>
@@ -2445,17 +3025,44 @@ export function CustomerDeleteAccountScreen() {
         />
       ) : null}
       <ConfirmationDialog
-        confirmLabel="Request deletion"
+        confirmLabel={
+          mobileRuntimeConfig.providerMode === 'mock'
+            ? 'Request deletion'
+            : 'Delete permanently'
+        }
         destructive
-        message="This starts an account-deletion review. Any unresolved wallet value will still block completion."
+        message={
+          mobileRuntimeConfig.providerMode === 'mock'
+            ? 'This starts an account-deletion review. Any unresolved wallet value will still block completion.'
+            : `Your ${deletionMoney(eligibleDeletionState?.cashBalancePaise ?? 0)} cash and ${deletionMoney(eligibleDeletionState?.promotionalBalancePaise ?? 0)} promotional credit will be forfeited without a refund.${(eligibleDeletionState?.pendingCashRestorationPaise ?? 0) > 0 ? ` Pending cash restoration of ${deletionMoney(eligibleDeletionState?.pendingCashRestorationPaise ?? 0)} is also forfeited.` : ''}${(eligibleDeletionState?.debtBalancePaise ?? 0) > 0 ? ' Chargeback debt remains due after deletion and carries into a new account registered with the same phone number.' : ''} Any later captured checkout payment is also forfeited. Your account and sessions close immediately.`
+        }
         onCancel={() => {
           setConfirmVisible(false);
         }}
         onConfirm={() => {
           setConfirmVisible(false);
-          requestDeleteMutation.mutate();
+          const state = deleteAccountQuery.data;
+          if (state?.status === 'eligible') {
+            requestDeleteMutation.mutate(
+              {
+                cashPaise: state.cashBalancePaise ?? 0,
+                pendingCashRestorationPaise:
+                  state.pendingCashRestorationPaise ?? 0,
+                promotionalPaise: state.promotionalBalancePaise ?? 0,
+              },
+              {
+                onError: () => {
+                  haptics.reject();
+                },
+              },
+            );
+          }
         }}
-        title="Request account deletion?"
+        title={
+          mobileRuntimeConfig.providerMode === 'mock'
+            ? 'Request account deletion?'
+            : 'Delete your Caller account?'
+        }
         visible={confirmVisible}
       />
     </ScrollScreen>
@@ -2468,39 +3075,23 @@ function LegalDocumentScreen({
   documentKey: LegalDocumentKey;
 }) {
   const router = useRouter();
-  const params = useLocalSearchParams<{ returnTo?: string | string[] }>();
-  const document = customerLegalDocuments[documentKey];
-
+  const params = useLocalSearchParams<{
+    returnTo?: string | string[];
+    revision?: string | string[];
+  }>();
   return (
-    <ScrollScreen testID={`legal-${documentKey}-screen`}>
-      <StatusBar hidden />
-      <BackHeader
-        onPress={() => {
-          returnToRouteOr(
-            router,
-            appRoutes.customerSettings.path,
-            params.returnTo,
-          );
-        }}
-        title="Legal"
-      />
-      <LegalContent title={document.title}>
-        <View style={styles.badgeWrap}>
-          <StatusBadge label={document.version} tone="info" />
-          <StatusBadge label={document.effectiveDateLabel} tone="success" />
-        </View>
-        {document.sections.map((section) => (
-          <View key={section.title} style={styles.legalSection}>
-            <Text style={styles.legalSectionTitle}>{section.title}</Text>
-            {section.body.map((paragraph) => (
-              <Text key={paragraph} style={styles.helper}>
-                {paragraph}
-              </Text>
-            ))}
-          </View>
-        ))}
-      </LegalContent>
-    </ScrollScreen>
+    <LegalDocumentReader
+      documentKey={documentKey}
+      revision={params.revision}
+      styles={styles}
+      onBack={() => {
+        returnToRouteOr(
+          router,
+          appRoutes.customerSettings.path,
+          params.returnTo,
+        );
+      }}
+    />
   );
 }
 
@@ -2526,7 +3117,11 @@ export function NotificationLinkBoundaryScreen() {
   const destination = readParam(params.destination);
   const notificationId = readParam(params.notificationId);
   const ticketId = readParam(params.ticketId);
-  const markReadMutation = useMarkNotificationReadMutation();
+  const mockMode = mobileRuntimeConfig.providerMode === 'mock';
+  const role = useAuthStore((state) => state.role);
+  const liveNotification = useAccountNotification(notificationId ?? null);
+  const mockRead = useMarkNotificationReadMutation();
+  const liveRead = useReadAccountNotification();
   const handledRef = useRef(false);
 
   useEffect(() => {
@@ -2534,25 +3129,41 @@ export function NotificationLinkBoundaryScreen() {
       return;
     }
 
-    handledRef.current = true;
-
-    if (destination === undefined) {
+    if (
+      destination === undefined ||
+      (!mockMode && notificationId === undefined)
+    ) {
+      handledRef.current = true;
       replaceRoute(router, appRoutes.invalidLink.path);
       return;
     }
 
-    const target = resolveNotificationLinkTarget({
-      destination,
-      params: {
-        notificationId,
-        ticketId,
-      },
-    });
+    const openedNotification = liveNotification.data;
+    if (!mockMode && !openedNotification) return;
+    const target = mockMode
+      ? resolveNotificationLinkTarget({
+          destination,
+          params: { notificationId, ticketId },
+        })
+      : openedNotification
+        ? role === 'host'
+          ? hostNotificationTarget(openedNotification)
+          : resolveNotificationLinkTarget({
+              destination: openedNotification.destination,
+              params: {
+                ticketId: openedNotification.resourceId ?? undefined,
+                callId: openedNotification.resourceId ?? undefined,
+              },
+            })
+        : null;
 
     if (target === null) {
+      handledRef.current = true;
       replaceRoute(router, appRoutes.invalidLink.path);
       return;
     }
+
+    handledRef.current = true;
 
     const navigate = () => {
       replaceRoute(router, target);
@@ -2563,12 +3174,47 @@ export function NotificationLinkBoundaryScreen() {
       return;
     }
 
-    markReadMutation.mutate(notificationId, {
-      onSuccess: () => {
-        navigate();
-      },
-    });
-  }, [destination, markReadMutation, notificationId, router, ticketId]);
+    if (mockMode) mockRead.mutate(notificationId, { onSettled: navigate });
+    else liveRead.mutate(notificationId, { onSettled: navigate });
+  }, [
+    destination,
+    liveNotification.data,
+    liveRead,
+    mockMode,
+    mockRead,
+    notificationId,
+    role,
+    router,
+    ticketId,
+  ]);
+
+  if (!mockMode && liveNotification.isError) {
+    return (
+      <ScrollScreen testID="notification-link-error">
+        <ErrorState
+          title="Could not open notification"
+          message="Sign in to the intended account or try again."
+          onRetry={() => {
+            void liveNotification.refetch();
+          }}
+        />
+      </ScrollScreen>
+    );
+  }
+
+  if (!mockMode && role === null) {
+    return (
+      <ScrollScreen testID="notification-link-sign-in">
+        <ErrorState
+          title="Sign in to view this notification"
+          message="Open the notification centre after signing in to the intended account."
+          onRetry={() => {
+            replaceRoute(router, appRoutes.authLogin.path);
+          }}
+        />
+      </ScrollScreen>
+    );
+  }
 
   return (
     <ScrollScreen testID="notification-link-boundary-screen">
@@ -2613,11 +3259,6 @@ export function SupportTicketLinkBoundaryScreen() {
 }
 
 const styles = StyleSheet.create({
-  attachmentCard: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[3],
-  },
   avatarPresetButton: {
     alignItems: 'center',
     backgroundColor: ui.glass.surfaceSoft,

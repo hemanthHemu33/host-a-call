@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -22,7 +23,20 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { mobileRuntimeConfig } from '@/config/runtime';
+import { assertOtpRequestActive } from '../auth/otp-request';
+import {
+  assertSamvadSessionVersion,
+  getSamvadSessionVersion,
+} from '../auth/samvad-session.storage';
+import {
+  createHostAgreementIntent,
+  getHostAgreement,
+  isHostAgreementRequired,
+  type HostAgreementIntent,
+} from './host-agreement.api';
 import {
   Bell,
   Camera,
@@ -35,22 +49,14 @@ import {
   ShieldCheck,
   Sparkles,
   UploadCloud,
-  UserRound,
   XCircle,
   type LucideIcon,
 } from 'lucide-react-native';
-
 import { normalizeApiError, type Language } from '@connecto/domain';
-
 import { KeyboardScreen } from '@/components/layout';
 import { Button } from '@/components/ui/controls';
 import { Banner, InlineError } from '@/components/ui/feedback';
-import {
-  Checkbox,
-  RadioCard,
-  SearchField,
-  TextField,
-} from '@/components/ui/fields';
+import { Checkbox, RadioCard, SearchField } from '@/components/ui/fields';
 import {
   Card,
   EmptyState,
@@ -69,30 +75,28 @@ import { appRoutes } from '@/navigation/routes';
 import { useHaptics, useReducedMotionEnabled } from '@/motion/MotionProvider';
 import {
   getAuthSnapshot,
+  setAuthAgeGateStatus,
   updateCustomerOnboardingDraft,
   useAuthStore,
-  type CustomerGender,
   type CustomerMatchTag,
   type CustomerOnboardingImageDraft,
   type CustomerOnboardingStep,
   type CustomerPermissionStatus,
 } from '@/store/auth.store';
-
 import { persistAuthSnapshot } from '../auth/auth.storage';
-import { registerSamvadAccount } from '../auth/auth.adapters';
+import { registerOnboardingAccount } from '../auth/auth.adapters';
 import { customerNotificationNativeBridge } from '../customer/customer-account.native';
-
 import { customerOnboardingAdapter } from './customer-onboarding.adapters';
 import { selectNativeKycDocumentImage } from './customer-onboarding.native';
+import { releaseHostVoiceRecorder } from './host-voice-recorder';
+import { beginApprovalRequest } from './approval-request';
 import {
   buildCustomerPreferredLanguages,
   buildHostVoiceVerificationSentence,
-  customerGenderOptions,
   customerOnboardingMatchTagOptions,
   customerOnboardingStepsForDraft,
   dateOfBirthInputToIsoDate,
   filterCustomerOnboardingLanguages,
-  formatDateOfBirthInput,
   getCustomerMatchTagLabel,
   isHostApplicantDraft,
   resolveCustomerOnboardingStep,
@@ -135,12 +139,6 @@ const devicePermissionTitle = {
   location: 'Location',
   microphone: 'Microphone',
 } as const satisfies Record<OnboardingDevicePermissionKind, string>;
-
-type ProfileErrors = {
-  dateOfBirthInput: string | null;
-  displayName: string | null;
-  gender: string | null;
-};
 
 const stepTitles = {
   hostAgreement: 'Host agreement',
@@ -665,288 +663,6 @@ function PermissionCard({
       <Text style={styles.permissionCallout}>{requirement.callout}</Text>
       {action}
     </Card>
-  );
-}
-
-export function CustomerOnboardingProfileScreen() {
-  const router = useRouter();
-  const onboarding = useAuthStore((state) => state.customerOnboarding);
-  const [displayName, setDisplayName] = useState(onboarding.displayName);
-  const [dateOfBirthInput, setDateOfBirthInput] = useState(
-    onboarding.dateOfBirthInput,
-  );
-  const [gender, setGender] = useState<CustomerGender | null>(
-    onboarding.gender,
-  );
-  const [profileImage, setProfileImage] =
-    useState<CustomerOnboardingImageDraft | null>(onboarding.profileImage);
-  const [errors, setErrors] = useState<ProfileErrors>({
-    dateOfBirthInput: null,
-    displayName: null,
-    gender: null,
-  });
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [mediaAction, setMediaAction] = useState<'crop' | 'select' | null>(
-    null,
-  );
-
-  useEffect(() => {
-    if (!ensureOnboardingStep(router, 'profile')) {
-      return;
-    }
-
-    queueMicrotask(() => {
-      void persistDraftPatch({ currentStep: 'profile' }).catch(() => undefined);
-    });
-  }, [router]);
-
-  const chooseImage = async () => {
-    setMediaAction('select');
-    setSubmitError(null);
-
-    try {
-      const image = await customerOnboardingAdapter.selectProfileImage();
-
-      if (image === null) {
-        return;
-      }
-
-      setProfileImage(image);
-      await persistDraftPatch({ profileImage: image });
-      setSubmitSuccess('Profile image saved on this device.');
-    } catch (error: unknown) {
-      setSubmitError(normalizeApiError(error).message);
-    } finally {
-      setMediaAction(null);
-    }
-  };
-
-  const recropImage = async () => {
-    if (profileImage === null) {
-      return;
-    }
-
-    setMediaAction('crop');
-    setSubmitError(null);
-
-    try {
-      const image = await customerOnboardingAdapter.updateProfileImageCrop({
-        image: profileImage,
-      });
-
-      if (image === null) {
-        return;
-      }
-
-      setProfileImage(image);
-      await persistDraftPatch({ profileImage: image });
-      setSubmitSuccess('Photo crop updated.');
-    } catch (error: unknown) {
-      setSubmitError(normalizeApiError(error).message);
-    } finally {
-      setMediaAction(null);
-    }
-  };
-
-  const continueToLanguage = async () => {
-    const nextErrors = validateCustomerOnboardingProfileDraft({
-      dateOfBirthInput,
-      displayName,
-      gender,
-    });
-    setErrors(nextErrors);
-
-    if (
-      Object.values(nextErrors).some((value) => value !== null) ||
-      gender === null
-    ) {
-      return;
-    }
-
-    setSubmitting(true);
-    setSubmitError(null);
-
-    try {
-      const result = await customerOnboardingAdapter.saveProfile({
-        dateOfBirthInput,
-        displayName,
-        gender,
-        profileImage,
-      });
-      await persistDraftPatch({
-        currentStep: 'language',
-        dateOfBirthInput: result.dateOfBirthInput,
-        displayName: result.displayName,
-        gender: result.gender,
-        profileImage: result.profileImage,
-      });
-      router.replace(stepRoutePath.language);
-    } catch (error: unknown) {
-      setSubmitError(normalizeApiError(error).message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <OnboardingScaffold
-      bottomAction={
-        <View style={styles.bottomActions}>
-          <Button
-            loading={submitting}
-            onPress={() => {
-              void continueToLanguage();
-            }}
-            title="Continue"
-          />
-        </View>
-      }
-      step="profile"
-    >
-      <Text style={styles.bodyText}>
-        Your name, date of birth, and optional photo help us keep customer
-        records consistent without collecting more than this stage needs.
-      </Text>
-      {submitSuccess === null ? null : (
-        <Banner message={submitSuccess} title="Saved" tone="success" />
-      )}
-      {submitError === null ? null : (
-        <Banner
-          message={submitError}
-          title="Could not update profile"
-          tone="error"
-        />
-      )}
-      <StepSection title="Basic details">
-        <TextField
-          autoCapitalize="words"
-          autoComplete="name"
-          {...(errors.displayName === null
-            ? {}
-            : { errorText: errors.displayName })}
-          label="Display name"
-          onChangeText={(value) => {
-            setDisplayName(value);
-            setErrors((current) => ({ ...current, displayName: null }));
-            setSubmitError(null);
-            setSubmitSuccess(null);
-            updateCustomerOnboardingDraft({ displayName: value });
-            void saveAuthSnapshot().catch(() => undefined);
-          }}
-          placeholder="Your name"
-          testID="onboarding-display-name"
-          value={displayName}
-        />
-        <TextField
-          {...(errors.dateOfBirthInput === null
-            ? {}
-            : { errorText: errors.dateOfBirthInput })}
-          inputMode="numeric"
-          keyboardType="number-pad"
-          label="Date of birth"
-          maxLength={10}
-          onChangeText={(value) => {
-            const formatted = formatDateOfBirthInput(value);
-            setDateOfBirthInput(formatted);
-            setErrors((current) => ({ ...current, dateOfBirthInput: null }));
-            setSubmitError(null);
-            setSubmitSuccess(null);
-            updateCustomerOnboardingDraft({ dateOfBirthInput: formatted });
-            void saveAuthSnapshot().catch(() => undefined);
-          }}
-          placeholder="DD/MM/YYYY"
-          testID="onboarding-date-of-birth"
-          value={dateOfBirthInput}
-        />
-      </StepSection>
-      <StepSection title="Gender">
-        <View accessibilityRole="radiogroup" style={styles.optionStack}>
-          {customerGenderOptions.map((option) => (
-            <RadioCard
-              description={option.description}
-              key={option.value}
-              label={option.label}
-              onPress={() => {
-                setGender(option.value);
-                setErrors((current) => ({ ...current, gender: null }));
-                setSubmitError(null);
-                setSubmitSuccess(null);
-                updateCustomerOnboardingDraft({ gender: option.value });
-                void saveAuthSnapshot().catch(() => undefined);
-              }}
-              selected={gender === option.value}
-              testID={`onboarding-gender-${option.value}`}
-            />
-          ))}
-        </View>
-        {errors.gender === null ? null : (
-          <InlineError message={errors.gender} />
-        )}
-      </StepSection>
-      <StepSection title="Profile image (Optional)">
-        {profileImage === null ? (
-          <Card style={styles.imageEmptyCard}>
-            <View style={styles.imageEmptyIcon}>
-              <UserRound color={ui.color.brand.primary} size={22} />
-            </View>
-            <View style={styles.imageCopy}>
-              <Text style={styles.sectionBody}>
-                Add a photo now or continue without one. The image stays on this
-                device in mock mode until a remote media service is wired.
-              </Text>
-            </View>
-          </Card>
-        ) : (
-          <Card style={styles.imagePreviewCard}>
-            <Image
-              accessibilityIgnoresInvertColors
-              source={{ uri: profileImage.previewUri }}
-              style={styles.imagePreview}
-            />
-            <View style={styles.imageCopy}>
-              <Text style={styles.permissionTitle}>
-                {profileImage.sourceName}
-              </Text>
-              <Text style={styles.sectionBody}>{profileImage.cropLabel}</Text>
-            </View>
-          </Card>
-        )}
-        <View style={styles.inlineActions}>
-          <Button
-            compact
-            loading={mediaAction === 'select'}
-            onPress={() => {
-              void chooseImage();
-            }}
-            title={profileImage === null ? 'Choose photo' : 'Replace photo'}
-          />
-          <Button
-            compact
-            disabled={profileImage === null}
-            loading={mediaAction === 'crop'}
-            onPress={() => {
-              void recropImage();
-            }}
-            title="Change crop"
-            variant="secondary"
-          />
-          <Button
-            compact
-            disabled={profileImage === null || mediaAction !== null}
-            onPress={() => {
-              setProfileImage(null);
-              updateCustomerOnboardingDraft({ profileImage: null });
-              void saveAuthSnapshot().catch(() => undefined);
-              setSubmitSuccess('Profile image removed from your profile.');
-            }}
-            title="Remove"
-            variant="ghost"
-          />
-        </View>
-      </StepSection>
-    </OnboardingScaffold>
   );
 }
 
@@ -1612,6 +1328,8 @@ export function CustomerOnboardingPermissionsScreen() {
 
     if (
       dateOfBirthIso === null ||
+      validateCustomerOnboardingProfileDraft(onboarding).dateOfBirthInput !==
+        null ||
       onboarding.gender === null ||
       onboarding.primaryLanguage === null ||
       onboarding.matchTags.length === 0
@@ -1644,12 +1362,16 @@ export function CustomerOnboardingPermissionsScreen() {
         onboarding.primaryLanguage,
         onboarding.secondaryLanguage,
       );
-      await registerSamvadAccount({
+      await registerOnboardingAccount({
+        avatarUri: onboarding.profileImage?.localUri,
+        dateOfBirthInput: onboarding.dateOfBirthInput,
         displayName: onboarding.displayName,
         gender: onboarding.gender,
         matchTags: onboarding.matchTags.map(getCustomerMatchTagLabel),
         preferredLanguages,
+        referralCode: onboarding.referralCode,
       });
+      setAuthAgeGateStatus('confirmed');
 
       if (isHostApplicantDraft(onboarding)) {
         await persistDraftPatch({
@@ -1864,6 +1586,8 @@ export function CustomerOnboardingVoiceVerificationScreen() {
     onboarding.hostVoiceVerificationRecordingUri,
   );
   const [recording, setRecording] = useState(false);
+  const recordingRef = useRef(false);
+  const recorderMountedRef = useRef(true);
   const [recordingDurationMillis, setRecordingDurationMillis] = useState(
     (onboarding.hostVoiceVerificationDurationSeconds ?? 0) * 1000,
   );
@@ -1888,22 +1612,17 @@ export function CustomerOnboardingVoiceVerificationScreen() {
     });
   }, [router]);
 
-  useEffect(
-    () => () => {
-      // `useAudioRecorder` can release the native recorder before this cleanup
-      // runs, so rely on React state instead of reading recorder properties here.
-      if (recording) {
-        try {
-          void recorder.stop().catch(() => undefined);
-        } catch {
-          // Ignore recorder teardown races during route transitions.
-        }
-      }
-
-      void setAudioModeAsync(playbackAudioMode).catch(() => undefined);
-    },
-    [recording, recorder],
-  );
+  useEffect(() => {
+    recorderMountedRef.current = true;
+    return () => {
+      recorderMountedRef.current = false;
+      void releaseHostVoiceRecorder(
+        recordingRef,
+        () => recorder.stop(),
+        () => setAudioModeAsync(playbackAudioMode),
+      );
+    };
+  }, [recorder]);
 
   useEffect(() => {
     if (!recording || recordingStartedAtMs === null) {
@@ -1933,6 +1652,8 @@ export function CustomerOnboardingVoiceVerificationScreen() {
       const permission =
         await customerOnboardingAdapter.requestMicrophonePermission();
 
+      if (!recorderMountedRef.current) return;
+
       if (permission.status !== 'granted') {
         setSubmitError(
           'Allow microphone access to record the verification sentence.',
@@ -1941,8 +1662,25 @@ export function CustomerOnboardingVoiceVerificationScreen() {
       }
 
       await setAudioModeAsync(recordingAudioMode);
+      if (!recorderMountedRef.current) {
+        await setAudioModeAsync(playbackAudioMode);
+        return;
+      }
       await recorder.prepareToRecordAsync();
+      if (!recorderMountedRef.current) {
+        await setAudioModeAsync(playbackAudioMode);
+        return;
+      }
       recorder.record();
+      recordingRef.current = true;
+      if (!recorderMountedRef.current) {
+        await releaseHostVoiceRecorder(
+          recordingRef,
+          () => recorder.stop(),
+          () => setAudioModeAsync(playbackAudioMode),
+        );
+        return;
+      }
       setRecording(true);
       setRecordingDurationMillis(0);
       setRecordingStartedAtMs(Date.now());
@@ -1955,9 +1693,13 @@ export function CustomerOnboardingVoiceVerificationScreen() {
         hostVoiceVerificationSubmittedAtIso: null,
       });
     } catch (error: unknown) {
+      await releaseHostVoiceRecorder(
+        recordingRef,
+        () => recorder.stop(),
+        () => setAudioModeAsync(playbackAudioMode),
+      );
       setRecording(false);
       setSubmitError(normalizeApiError(error).message);
-      void setAudioModeAsync(playbackAudioMode).catch(() => undefined);
     } finally {
       setAction(null);
     }
@@ -1969,6 +1711,7 @@ export function CustomerOnboardingVoiceVerificationScreen() {
 
     try {
       await recorder.stop();
+      recordingRef.current = false;
       const nextUri = recorder.uri ?? recorder.getStatus().url;
       const durationMillis = Math.max(
         0,
@@ -2175,6 +1918,13 @@ export function CustomerOnboardingKycScreen() {
 
     setSubmitting(true);
     setSubmitError(null);
+    const version = getSamvadSessionVersion();
+    const accountId = getAuthSnapshot().sessionId;
+    const assertCurrentAccount = () => {
+      assertSamvadSessionVersion(version);
+      if (getAuthSnapshot().sessionId !== accountId)
+        throw new Error('The account changed. Please sign in again.');
+    };
 
     try {
       if (
@@ -2191,8 +1941,9 @@ export function CustomerOnboardingKycScreen() {
       const result = await customerOnboardingAdapter.submitHostKycDocument({
         document: documentImage,
       });
-      const application =
-        await customerOnboardingAdapter.submitHostApplication({
+      assertCurrentAccount();
+      const application = await customerOnboardingAdapter.submitHostApplication(
+        {
           categories: onboarding.matchTags.map(getCustomerMatchTagLabel),
           documentType,
           languages: buildCustomerPreferredLanguages(
@@ -2202,15 +1953,44 @@ export function CustomerOnboardingKycScreen() {
           voiceIntroDurationSeconds:
             onboarding.hostVoiceVerificationDurationSeconds,
           voiceIntroUrl: onboarding.hostVoiceIntroUrl,
-        });
+        },
+      );
+      assertCurrentAccount();
       await persistDraftPatch({
         currentStep: 'hostApproval',
         hostApplicationSubmittedAtIso: application.submittedAtIso,
         hostKycDocumentType: documentType,
         hostKycSubmittedAtIso: result.submittedAtIso,
       });
+      assertCurrentAccount();
       router.replace(stepRoutePath.hostApproval);
     } catch (error: unknown) {
+      if (
+        getSamvadSessionVersion() !== version ||
+        getAuthSnapshot().sessionId !== accountId
+      )
+        return;
+      if (isHostAgreementRequired(error)) {
+        try {
+          await persistDraftPatch({
+            currentStep: 'hostAgreement',
+            hostAgreementAcceptedAtIso: null,
+          });
+          if (
+            getSamvadSessionVersion() !== version ||
+            getAuthSnapshot().sessionId !== accountId
+          )
+            return;
+          router.replace(stepRoutePath.hostAgreement);
+        } catch (persistenceError: unknown) {
+          if (
+            getSamvadSessionVersion() === version &&
+            getAuthSnapshot().sessionId === accountId
+          )
+            setSubmitError(normalizeApiError(persistenceError).message);
+        }
+        return;
+      }
       setSubmitError(normalizeApiError(error).message);
     } finally {
       setSubmitting(false);
@@ -2327,6 +2107,14 @@ export function CustomerOnboardingHostApprovalScreen() {
     status: 'pending' | 'rejected';
   }>({ rejectionReason: null, status: 'pending' });
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const approvalRequestState = useRef({ generation: 0, inFlight: false });
+
+  useEffect(
+    () => () => {
+      approvalRequestState.current.generation += 1;
+    },
+    [submittedAtIso],
+  );
 
   const checkApproval = useCallback(
     async (silent = false) => {
@@ -2335,6 +2123,9 @@ export function CustomerOnboardingHostApprovalScreen() {
         router.replace(stepRoutePath.kycVerification);
         return;
       }
+
+      const request = beginApprovalRequest(approvalRequestState.current);
+      if (request === null) return;
 
       if (!silent) {
         setChecking(true);
@@ -2345,13 +2136,17 @@ export function CustomerOnboardingHostApprovalScreen() {
         const result = await customerOnboardingAdapter.getHostApplicationReview(
           { submittedAtIso },
         );
+        if (!request.isCurrent()) return;
 
         if (result.status === 'approved') {
-          await customerNotificationNativeBridge.scheduleLocalNotification({
-            body: 'Your host application is approved. You can start hosting now.',
-            deepLink: appRoutes.hostDashboard.path,
-            title: 'Host application approved',
-          });
+          await customerNotificationNativeBridge
+            .scheduleLocalNotification({
+              body: 'Your host application is approved. You can start hosting now.',
+              deepLink: appRoutes.hostDashboard.path,
+              title: 'Host application approved',
+            })
+            .catch(() => undefined);
+          if (!request.isCurrent()) return;
           const route = completeHostApplicationNavigation({
             currentStep: 'hostApproval',
             hostVoiceVerificationStatus: 'verified',
@@ -2371,11 +2166,12 @@ export function CustomerOnboardingHostApprovalScreen() {
 
         setReview({ rejectionReason: null, status: 'pending' });
       } catch (error: unknown) {
-        if (!silent) {
+        if (!silent && request.isCurrent()) {
           setSubmitError(normalizeApiError(error).message);
         }
       } finally {
-        if (!silent) {
+        request.finish();
+        if (!silent && request.isCurrent()) {
           setChecking(false);
         }
       }
@@ -2533,7 +2329,9 @@ export function CustomerOnboardingHostApprovalScreen() {
               <Clock color={ui.color.status.warning} size={22} />
             )}
             <Text style={styles.sectionBody}>
-              {rejected ? 'Changes requested by admin' : 'Backend approval pending'}
+              {rejected
+                ? 'Changes requested by admin'
+                : 'Backend approval pending'}
             </Text>
           </View>
           <View style={styles.reviewStep}>
@@ -2566,10 +2364,66 @@ function AgreementPoint({ body, title }: { body: string; title: string }) {
 
 export function CustomerOnboardingHostAgreementScreen() {
   const router = useRouter();
+  const userId = useAuthStore((state) => state.sessionId);
   const onboarding = useAuthStore((state) => state.customerOnboarding);
-  const [accepted, setAccepted] = useState(false);
+  const live = mobileRuntimeConfig.providerMode !== 'mock';
+  const queryClient = useQueryClient();
+  const sessionVersion = getSamvadSessionVersion();
+  const queryKey = useMemo(
+    () => ['host-agreement', userId, sessionVersion, live] as const,
+    [userId, sessionVersion, live],
+  );
+  const agreement = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => getHostAgreement(userId ?? '', signal),
+    enabled: false,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const { refetch } = agreement;
+  const document =
+    !agreement.isFetching && !agreement.isError
+      ? agreement.data?.document
+      : null;
+  const activeSubmit = useRef<AbortController | null>(null);
+  const intent = useRef<HostAgreementIntent | null>(null);
+  const [acceptance, setAcceptance] = useState<{
+    checked: boolean;
+    reference: string | null;
+  }>({ checked: false, reference: null });
+  const currentReference = document
+    ? `${String(document.revision)}:${document.contentHash}`
+    : null;
+  const accepted =
+    acceptance.checked &&
+    (!live ||
+      (currentReference !== null && acceptance.reference === currentReference));
+  const setAccepted = (checked: boolean) => {
+    setAcceptance({ checked, reference: checked ? currentReference : null });
+  };
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      let focused = true;
+      queueMicrotask(() => {
+        if (!focused) return;
+        setAcceptance({ checked: false, reference: null });
+        setSubmitting(false);
+        setSubmitError(null);
+        intent.current = null;
+      });
+      if (live) void refetch();
+      return () => {
+        focused = false;
+        activeSubmit.current?.abort();
+        activeSubmit.current = null;
+        void queryClient.cancelQueries({ queryKey, exact: true });
+      };
+    }, [live, refetch, queryClient, queryKey]),
+  );
 
   useEffect(() => {
     if (!ensureOnboardingStep(router, 'hostAgreement')) {
@@ -2584,6 +2438,9 @@ export function CustomerOnboardingHostAgreementScreen() {
   }, [router]);
 
   const submitAgreement = async () => {
+    if (activeSubmit.current || !accepted || (live && !document)) return;
+    const controller = new AbortController();
+    activeSubmit.current = controller;
     setSubmitting(true);
     setSubmitError(null);
 
@@ -2600,16 +2457,42 @@ export function CustomerOnboardingHostAgreementScreen() {
 
       const result = await customerOnboardingAdapter.submitHostAgreement({
         accepted,
+        intent:
+          live && document
+            ? (intent.current ??
+              (intent.current = createHostAgreementIntent(document)))
+            : undefined,
+        signal: controller.signal,
       });
-      await persistDraftPatch({
+      assertOtpRequestActive(controller.signal);
+      assertSamvadSessionVersion(sessionVersion);
+      if (getAuthSnapshot().sessionId !== userId) return;
+      updateCustomerOnboardingDraft({
         currentStep: 'kycVerification',
         hostAgreementAcceptedAtIso: result.acceptedAtIso,
       });
+      await persistAuthSnapshot(getAuthSnapshot(), controller.signal);
+      assertOtpRequestActive(controller.signal);
+      assertSamvadSessionVersion(sessionVersion);
       router.replace(stepRoutePath.kycVerification);
     } catch (error: unknown) {
+      if (controller.signal.aborted) return;
+      if (
+        getSamvadSessionVersion() !== sessionVersion ||
+        getAuthSnapshot().sessionId !== userId
+      )
+        return;
+      if (isHostAgreementRequired(error)) {
+        setAccepted(false);
+        intent.current = null;
+        void refetch();
+      }
       setSubmitError(normalizeApiError(error).message);
     } finally {
-      setSubmitting(false);
+      if (activeSubmit.current === controller) {
+        activeSubmit.current = null;
+        setSubmitting(false);
+      }
     }
   };
 
@@ -2619,15 +2502,17 @@ export function CustomerOnboardingHostAgreementScreen() {
         <View style={styles.agreementBottomActions}>
           <Checkbox
             checked={accepted}
+            disabled={submitting || (live && !document)}
             label="I have read and accept the Host Agreement."
             onPress={() => {
-              setAccepted((current) => !current);
+              intent.current = null;
+              setAccepted(!accepted);
               setSubmitError(null);
             }}
             testID="onboarding-host-agreement-checkbox"
           />
           <Button
-            disabled={!accepted}
+            disabled={!accepted || (live && !document)}
             loading={submitting}
             onPress={() => {
               void submitAgreement();
@@ -2661,24 +2546,58 @@ export function CustomerOnboardingHostAgreementScreen() {
           <View style={styles.permissionIcon}>
             <FileText color={ui.color.brand.primary} size={22} />
           </View>
-          <Text style={styles.agreementTitle}>Host Agreement</Text>
+          <Text style={styles.agreementTitle}>
+            {live && document ? document.content.title : 'Host Agreement'}
+          </Text>
         </View>
-        <AgreementPoint
-          body="Keep conversations respectful, legal, and within Connecto safety rules."
-          title="Community conduct"
-        />
-        <AgreementPoint
-          body="Use your own verified voice and do not share account access with another person."
-          title="Verified identity"
-        />
-        <AgreementPoint
-          body="Follow moderation, support, and payout review decisions from the backend team."
-          title="Platform review"
-        />
-        <AgreementPoint
-          body="Protect customer privacy and report unsafe behavior through the app."
-          title="Privacy and safety"
-        />
+        {live ? (
+          agreement.isFetching || agreement.isPending ? (
+            <Skeleton />
+          ) : agreement.isError ? (
+            <ErrorState
+              title="Could not load agreement"
+              message="Please check your connection and try again."
+              onRetry={() => {
+                void refetch();
+              }}
+            />
+          ) : document ? (
+            document.content.sections.map((section, index) => (
+              <AgreementPoint
+                key={index}
+                title={section.title}
+                body={section.body.join('\n\n')}
+              />
+            ))
+          ) : (
+            <ErrorState
+              title="Host Agreement is being prepared"
+              message="Approved agreement text is not available yet. Please try again later."
+              onRetry={() => {
+                void refetch();
+              }}
+            />
+          )
+        ) : (
+          <>
+            <AgreementPoint
+              body="Keep conversations respectful, legal, and within Connecto safety rules."
+              title="Community conduct"
+            />
+            <AgreementPoint
+              body="Use your own verified voice and do not share account access with another person."
+              title="Verified identity"
+            />
+            <AgreementPoint
+              body="Follow moderation, support, and payout review decisions from the backend team."
+              title="Platform review"
+            />
+            <AgreementPoint
+              body="Protect customer privacy and report unsafe behavior through the app."
+              title="Privacy and safety"
+            />
+          </>
+        )}
       </Card>
     </OnboardingScaffold>
   );
@@ -2799,30 +2718,6 @@ const styles = StyleSheet.create({
   imageCopy: {
     flex: 1,
     gap: ui.spacing[1],
-  },
-  imageEmptyCard: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[4],
-  },
-  imageEmptyIcon: {
-    alignItems: 'center',
-    backgroundColor: ui.color.brand.primarySoft,
-    borderRadius: ui.radii.full,
-    height: 48,
-    justifyContent: 'center',
-    width: 48,
-  },
-  imagePreview: {
-    backgroundColor: ui.color.background.surfaceMuted,
-    borderRadius: ui.radii.lg,
-    height: 88,
-    width: 88,
-  },
-  imagePreviewCard: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: ui.spacing[4],
   },
   introCard: {
     gap: ui.spacing[2],
@@ -3146,10 +3041,6 @@ const styles = StyleSheet.create({
   },
   permissionCard: {
     gap: ui.spacing[4],
-  },
-  permissionCopy: {
-    flex: 1,
-    gap: ui.spacing[1],
   },
   permissionHeader: {
     alignItems: 'center',

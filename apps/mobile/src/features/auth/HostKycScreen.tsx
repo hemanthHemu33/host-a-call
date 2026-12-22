@@ -22,7 +22,9 @@ import {
 import { loadSamvadTokens } from './samvad-session.storage';
 
 const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+  error instanceof Error
+    ? error.message
+    : 'Something went wrong. Please try again.';
 
 const isVerified = (result: SamvadKycResult | null) =>
   result?.isDigilockerVerified === true;
@@ -45,7 +47,9 @@ export function HostKycScreen() {
       snapshot.phoneNumber === null ||
       snapshot.sessionId === null
     ) {
-      throw new Error('Sign in as a host before starting identity verification.');
+      throw new Error(
+        'Sign in as a host before starting identity verification.',
+      );
     }
 
     setAuthSession({
@@ -71,7 +75,9 @@ export function HostKycScreen() {
         const tokens = await loadSamvadTokens();
 
         if (tokens === null) {
-          throw new Error('Your sign-in session expired. Please sign in again.');
+          throw new Error(
+            'Your sign-in session expired. Please sign in again.',
+          );
         }
 
         const result = await getSamvadKycStatus(tokens.accessToken);
@@ -92,7 +98,9 @@ export function HostKycScreen() {
   );
 
   useEffect(() => {
-    void refresh();
+    const initialRefresh = setTimeout(() => {
+      void refresh();
+    }, 0);
 
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
@@ -100,7 +108,10 @@ export function HostKycScreen() {
       }
     });
 
-    return () => subscription.remove();
+    return () => {
+      clearTimeout(initialRefresh);
+      subscription.remove();
+    };
   }, [refresh]);
 
   const startDigiLocker = async () => {
@@ -161,7 +172,8 @@ export function HostKycScreen() {
         </View>
         <Text style={styles.title}>Verify your identity</Text>
         <Text style={styles.body}>
-          DigiLocker confirms the identity and age requirements for a Host account. Samvad only receives masked document details.
+          DigiLocker confirms the identity and age requirements for a Host
+          account. Samvad only receives masked document details.
         </Text>
       </View>
 
@@ -169,7 +181,9 @@ export function HostKycScreen() {
         <View style={styles.statusRow}>
           <Text style={styles.cardTitle}>DigiLocker status</Text>
           <StatusBadge
-            label={verified ? 'Verified' : loading ? 'Checking' : 'Not verified'}
+            label={
+              verified ? 'Verified' : loading ? 'Checking' : 'Not verified'
+            }
             tone={verified ? 'success' : loading ? 'info' : 'warning'}
           />
         </View>
@@ -187,7 +201,11 @@ export function HostKycScreen() {
       </Card>
 
       {error === null ? null : (
-        <Banner message={error} title="Verification could not be completed" tone="error" />
+        <Banner
+          message={error}
+          title="Verification could not be completed"
+          tone="error"
+        />
       )}
       {notice === null ? null : (
         <Banner message={notice} title="DigiLocker" tone="info" />

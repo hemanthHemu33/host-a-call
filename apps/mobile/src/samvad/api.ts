@@ -116,11 +116,7 @@ const callerWalletSchema = z.object({
   walletId: z.string().min(1),
 });
 
-export type SamvadRole = z.infer<typeof samvadRoleSchema>;
-
 export type SamvadTokens = z.infer<typeof samvadTokensSchema>;
-
-export type SamvadUser = z.infer<typeof samvadUserSchema>;
 
 export type SamvadSession = z.infer<typeof samvadSessionSchema>;
 
@@ -243,6 +239,7 @@ export const createSamvadApi = (
     method: 'DELETE' | 'GET' | 'PATCH' | 'POST';
     path: string;
     schema: z.ZodType<T>;
+    signal?: AbortSignal;
   }): Promise<T> => {
     const requestUrl = endpoint(input.path);
     const startedAt = Date.now();
@@ -251,6 +248,7 @@ export const createSamvadApi = (
 
     try {
       response = await fetchImpl(requestUrl, {
+        signal: input.signal,
         body: input.body === undefined ? undefined : JSON.stringify(input.body),
         headers: {
           Accept: 'application/json',
@@ -396,12 +394,13 @@ export const createSamvadApi = (
         path: 'auth/device-token',
         schema: z.object({ unregistered: z.boolean() }),
       }),
-    refresh: (refreshToken: string) =>
+    refresh: (refreshToken: string, signal?: AbortSignal) =>
       request<SamvadTokens>({
         body: { refreshToken },
         method: 'POST',
         path: 'auth/refresh-token',
         schema: samvadTokensSchema,
+        signal,
       }),
     registerCaller: async (
       accessToken: string,
@@ -448,17 +447,29 @@ export const createSamvadApi = (
           schema: samvadRegistrationResponseSchema,
         }),
       ),
-    createVoiceUpload: (accessToken: string) =>
-      request<z.infer<typeof voiceUploadTargetSchema>>({
+    createVoiceUpload: async (accessToken: string, recordingUri: string) => {
+      const response = await fetchImpl(recordingUri);
+      if (!response.ok)
+        throw new Error(
+          'The saved voice recording could not be read. Record it again.',
+        );
+      const recording = await response.blob();
+      if (recording.size < 1 || recording.size > 10 * 1024 * 1024)
+        throw new Error(
+          'The voice recording must be between 1 byte and 10 MB. Record it again.',
+        );
+      return request<z.infer<typeof voiceUploadTargetSchema>>({
         accessToken,
         body: {
           contentType: 'audio/mp4',
+          byteLength: recording.size,
           prefix: 'voice-intro',
         },
         method: 'POST',
         path: 'storage/presigned-upload-url',
         schema: voiceUploadTargetSchema,
-      }),
+      });
+    },
     uploadVoiceRecording: async (recordingUri: string, uploadUrl: string) => {
       const recording = await fetchImpl(recordingUri);
 
@@ -521,10 +532,14 @@ export const createSamvadApi = (
       phoneNumber: string,
       idToken: string,
       device: SamvadDeviceContext,
+      exchangeAttempt = 1,
     ) =>
       request<SamvadSession>({
         body: {
           deviceFingerprint: device.deviceFingerprint,
+          deviceName: device.deviceName,
+          platform: device.platform,
+          exchangeAttempt,
           ...(device.fcmToken === undefined
             ? {}
             : { fcmToken: device.fcmToken }),

@@ -3,16 +3,16 @@ import { z } from 'zod';
 import type { HostKycStatus, MobileAuthRole } from '@/store/auth.store';
 
 import type { SamvadTokens } from './samvad-auth.api';
+import type { SignInLegalConsent } from '@/features/legal/legal-documents.api';
 
-export const phoneCountrySchema = z.object({
-  dialCode: z.string().regex(/^\+\d+$/),
-  displayName: z.string().min(1),
-  isoCode: z.string().length(2),
-  nationalNumberLength: z.number().int().min(4).max(15),
-});
-export type PhoneCountry = z.infer<typeof phoneCountrySchema>;
+export type PhoneCountry = {
+  dialCode: string;
+  displayName: string;
+  isoCode: string;
+  nationalNumberLength: number;
+};
 
-export const referralValidationOutcomeSchema = z.enum([
+const referralValidationOutcomeSchema = z.enum([
   'already-used',
   'invalid',
   'pending-qualification',
@@ -22,10 +22,9 @@ export type ReferralValidationOutcome = z.infer<
   typeof referralValidationOutcomeSchema
 >;
 
-export const customerRouteTargetSchema = z.enum(['home', 'onboarding']);
-export type CustomerRouteTarget = z.infer<typeof customerRouteTargetSchema>;
+type CustomerRouteTarget = 'home' | 'onboarding';
 
-export const authMockFixtureOutcomeSchema = z.enum([
+const authMockFixtureOutcomeSchema = z.enum([
   'blocked',
   'existing',
   'expired',
@@ -34,9 +33,6 @@ export const authMockFixtureOutcomeSchema = z.enum([
   'suspended',
   'too-many-attempts',
 ]);
-export type AuthMockFixtureOutcome = z.infer<
-  typeof authMockFixtureOutcomeSchema
->;
 
 export const authMockFixtureSchema = z.object({
   expectedCode: z.string().regex(/^\d{6}$/),
@@ -45,7 +41,7 @@ export const authMockFixtureSchema = z.object({
 });
 export type AuthMockFixture = z.infer<typeof authMockFixtureSchema>;
 
-export type OtpRequestResult = {
+type OtpRequestResult = {
   requestId: string;
   resendAfterSeconds: number;
 };
@@ -84,20 +80,23 @@ export interface CustomerAuthAdapter {
   requestOtp(input: {
     phoneNumber: string;
     referralCode?: string | null;
+    signal?: AbortSignal;
   }): Promise<OtpRequestResult>;
   validateReferralCode(input: {
     code: string;
     phoneNumber: string;
   }): Promise<ReferralValidationResult>;
   verifyOtp(input: {
+    legalConsent?: SignInLegalConsent;
     code: string;
     phoneNumber: string;
     referralCode?: string | null;
     requestId: string;
+    signal?: AbortSignal;
   }): Promise<OtpVerificationResult>;
 }
 
-export const authRuntimeConfigSchema = z.object({
+const authRuntimeConfigSchema = z.object({
   defaultAuthFixtureOutcome: authMockFixtureOutcomeSchema,
   defaultReferralOutcome: referralValidationOutcomeSchema,
   mandatoryUpdateRequired: z.boolean(),
@@ -137,12 +136,45 @@ export const getOtpResendRemainingSeconds = (
   sentAtMs: number,
   nowMs: number,
   cooldownSeconds: number = otpResendCooldownSeconds,
-) => Math.max(0, cooldownSeconds - Math.floor((nowMs - sentAtMs) / 1000));
+) =>
+  Math.max(
+    0,
+    cooldownSeconds - Math.max(0, Math.floor((nowMs - sentAtMs) / 1000)),
+  );
 
 export const getNextInvalidAttemptCount = (
   currentAttempts: number,
   maxAttempts: number = otpMaxInvalidAttempts,
 ) => Math.min(maxAttempts, currentAttempts + 1);
+
+export const isFirebaseOtpThrottle = (error: unknown): boolean =>
+  error !== null &&
+  typeof error === 'object' &&
+  'code' in error &&
+  error.code === 'auth/too-many-requests';
+
+export const getOtpRetryAfterSeconds = (error: unknown): number | null => {
+  // Firebase does not publish a retry deadline. Apply a short local pause to
+  // discourage repeat requests; the provider may require a longer wait.
+  const firebaseThrottle = isFirebaseOtpThrottle(error);
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'status' in error &&
+    error.status === 429 &&
+    'retryAfterSeconds' in error
+  ) {
+    const value = error.retryAfterSeconds;
+    if (
+      typeof value === 'number' &&
+      Number.isSafeInteger(value) &&
+      value > 0 &&
+      value <= 86_400
+    )
+      return firebaseThrottle ? Math.max(60, value) : value;
+  }
+  return firebaseThrottle ? 60 : null;
+};
 
 export const getOtpErrorMessage = (
   error: unknown,
@@ -154,6 +186,32 @@ export const getOtpErrorMessage = (
       : '';
   const message = error instanceof Error ? error.message : '';
   const details = `${code} ${message}`.toLowerCase();
+
+  if (code === 'OTP_PROOF_EXPIRED')
+    return 'Your phone verification expired. Request a new code.';
+  if (code === 'OTP_EXCHANGE_REPLAY')
+    return 'This sign-in attempt was already processed. Please try Verify again.';
+
+  if (
+    error &&
+    typeof error === 'object' &&
+    'status' in error &&
+    error.status === 429
+  ) {
+    const seconds = getOtpRetryAfterSeconds(error);
+    return seconds === null
+      ? 'Too many attempts. Please wait before trying again.'
+      : `Too many attempts. Please try again in ${String(seconds)} seconds.`;
+  }
+  if (
+    error &&
+    typeof error === 'object' &&
+    'status' in error &&
+    error.status === 503
+  )
+    return 'Phone verification is temporarily unavailable. Please try again.';
+  if (error instanceof Error && error.name === 'AbortError')
+    return 'The connection timed out. Please try again.';
 
   if (details.includes('invalid-phone-number')) {
     return 'Enter a valid mobile number and try again.';
@@ -177,8 +235,15 @@ export const getOtpErrorMessage = (
       ? 'Too many code requests. Please wait before trying again.'
       : 'Too many unsuccessful attempts. Please wait or request a new code.';
   }
-  if (details.includes('network-request-failed')) {
+  if (
+    details.includes('network-request-failed') ||
+    details.includes('network request failed') ||
+    details.includes('failed to fetch')
+  ) {
     return 'Check your internet connection and try again.';
+  }
+  if (details.includes('billing_not_enabled')) {
+    return 'Phone verification is temporarily unavailable. Please contact support.';
   }
   if (
     details.includes('app-not-authorized') ||

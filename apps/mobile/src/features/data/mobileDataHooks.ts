@@ -1,8 +1,19 @@
-import { useQuery } from '@tanstack/react-query';
-
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { queryKeys, type Money } from '@connecto/domain';
-
 import { frontendServices } from '@/services/adapters';
+import { mobileRuntimeConfig } from '@/config/runtime';
+import { useAuthStore } from '@/store/auth.store';
+import {
+  getHostEarnings,
+  getHostWithdrawals,
+  type HostWithdrawalPage,
+} from '../finance/host-finance.api';
+import {
+  loadCallerWallet,
+  loadWalletTransactions,
+  loadWalletTransactionDetail,
+  loadWalletTransactionPage,
+} from '../finance/finance.adapters';
 
 export const mobileDataIds = {
   customerId: 'customer_1',
@@ -23,106 +34,137 @@ export const mobileDataLoaders = {
     frontendServices.call.listCompletedCalls(mobileDataIds.customerId),
   customerProfile: () =>
     frontendServices.customer.getProfile(mobileDataIds.customerId),
-  earnings: () => frontendServices.earnings.getEarnings(mobileDataIds.hostId),
   hostCalls: () =>
     frontendServices.call.listCompletedCalls(mobileDataIds.hostId),
   hostDashboard: () => frontendServices.host.getDashboard(mobileDataIds.hostId),
-  hostProfile: () => frontendServices.host.getProfile(mobileDataIds.hostId),
   hosts: () => frontendServices.customer.listHosts(),
   notifications: () =>
     frontendServices.notification.listNotifications(mobileDataIds.customerId),
   referrals: () =>
     frontendServices.referral.listReferrals(mobileDataIds.customerId),
-  reports: () => frontendServices.report.listReports(),
   supportTickets: () =>
     frontendServices.support.listTickets(mobileDataIds.customerId),
-  transactions: () =>
-    frontendServices.wallet.listTransactions(mobileDataIds.walletId),
-  wallet: () => frontendServices.wallet.getWallet(mobileDataIds.customerId),
-  withdrawals: () =>
-    frontendServices.withdrawal.listWithdrawals(mobileDataIds.hostId),
+  transactions: loadWalletTransactions,
+  wallet: loadCallerWallet,
 };
 
-export const useCustomerCallsQuery = () =>
+export const useCustomerProfileQuery = (enabled = true) =>
   useQuery({
-    queryFn: mobileDataLoaders.customerCalls,
-    queryKey: queryKeys.call.completed(mobileDataIds.customerId),
-  });
-
-export const useCustomerProfileQuery = () =>
-  useQuery({
+    enabled,
     queryFn: mobileDataLoaders.customerProfile,
     queryKey: queryKeys.customer.profile(mobileDataIds.customerId),
   });
 
-export const useEarningsQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.earnings,
-    queryKey: queryKeys.earnings.detail(mobileDataIds.hostId),
-  });
+export const hostEarningsKey = (sessionId: string | null) =>
+  ['host', sessionId ?? 'signed-out', 'earnings'] as const;
+export const hostWithdrawalsKey = (sessionId: string | null) =>
+  ['host', sessionId ?? 'signed-out', 'withdrawals'] as const;
 
-export const useHostCallsQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.hostCalls,
-    queryKey: queryKeys.call.completed(mobileDataIds.hostId),
+export const useEarningsQuery = () => {
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  return useQuery({
+    enabled: sessionId !== null && role === 'host',
+    queryFn: async ({ signal }) => {
+      if (sessionId === null)
+        throw new Error('Sign in as a Host to view earnings.');
+      const result = await getHostEarnings(sessionId, signal);
+      if (useAuthStore.getState().sessionId !== sessionId)
+        throw new Error('Your account changed. Reopen Earnings.');
+      return result;
+    },
+    queryKey: hostEarningsKey(sessionId),
   });
+};
 
-export const useHostDashboardQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.hostDashboard,
-    queryKey: queryKeys.host.dashboard(mobileDataIds.hostId),
-  });
+export const useTransactionsQuery = (enabled = true) => {
+  const sessionId = useAuthStore((state) => state.sessionId);
 
-export const useHostProfileQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.hostProfile,
-    queryKey: queryKeys.host.profile(mobileDataIds.hostId),
-  });
-
-export const useHostsQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.hosts,
-    queryKey: queryKeys.customer.hosts,
-  });
-
-export const useNotificationsQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.notifications,
-    queryKey: queryKeys.notification.list(mobileDataIds.customerId),
-  });
-
-export const useReferralsQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.referrals,
-    queryKey: queryKeys.referral.list(mobileDataIds.customerId),
-  });
-
-export const useReportsQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.reports,
-    queryKey: queryKeys.report.list,
-  });
-
-export const useSupportTicketsQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.supportTickets,
-    queryKey: queryKeys.support.list(mobileDataIds.customerId),
-  });
-
-export const useTransactionsQuery = () =>
-  useQuery({
+  return useQuery({
+    enabled: enabled && sessionId !== null,
     queryFn: mobileDataLoaders.transactions,
-    queryKey: queryKeys.wallet.transactions(mobileDataIds.walletId),
+    queryKey: queryKeys.wallet.transactions(sessionId ?? 'signed-out'),
   });
+};
 
-export const useWalletQuery = () =>
-  useQuery({
+export const useWalletTransactionHistoryQuery = () => {
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  return useInfiniteQuery({
+    enabled:
+      sessionId !== null &&
+      role === 'customer' &&
+      mobileRuntimeConfig.providerMode !== 'mock',
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (
+      page: Awaited<ReturnType<typeof loadWalletTransactionPage>>,
+    ) => page.nextCursor ?? undefined,
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await loadWalletTransactionPage(pageParam, signal);
+      if (useAuthStore.getState().sessionId !== sessionId)
+        throw new Error('Your account changed. Reopen Transactions.');
+      return page;
+    },
+    queryKey: [
+      ...queryKeys.wallet.transactions(sessionId ?? 'signed-out'),
+      'pages',
+    ],
+  });
+};
+
+export const useWalletTransactionDetailQuery = (transactionId: string) => {
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  return useQuery({
+    enabled:
+      sessionId !== null &&
+      role === 'customer' &&
+      mobileRuntimeConfig.providerMode !== 'mock' &&
+      transactionId.length > 0,
+    queryFn: async ({ signal }) => {
+      const detail = await loadWalletTransactionDetail(transactionId, signal);
+      if (useAuthStore.getState().sessionId !== sessionId)
+        throw new Error('Your account changed. Reopen Transactions.');
+      return detail;
+    },
+    queryKey: [
+      ...queryKeys.wallet.transactions(sessionId ?? 'signed-out'),
+      'detail',
+      transactionId,
+    ],
+  });
+};
+
+export const useWalletQuery = () => {
+  const sessionId = useAuthStore((state) => state.sessionId);
+
+  return useQuery({
+    enabled: sessionId !== null,
     queryFn: mobileDataLoaders.wallet,
-    queryKey: queryKeys.wallet.detail(mobileDataIds.customerId),
+    queryKey: queryKeys.wallet.detail(sessionId ?? 'signed-out'),
   });
+};
 
-export const useWithdrawalsQuery = () =>
-  useQuery({
-    queryFn: mobileDataLoaders.withdrawals,
-    queryKey: queryKeys.withdrawal.list(mobileDataIds.hostId),
+export const useWithdrawalsQuery = () => {
+  const sessionId = useAuthStore((state) => state.sessionId);
+  const role = useAuthStore((state) => state.role);
+  return useInfiniteQuery({
+    enabled: sessionId !== null && role === 'host',
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage: HostWithdrawalPage) =>
+      lastPage.nextCursor ?? undefined,
+    queryFn: async ({ pageParam, signal }): Promise<HostWithdrawalPage> => {
+      if (sessionId === null)
+        throw new Error('Sign in as a Host to view withdrawals.');
+      const result = await getHostWithdrawals(
+        sessionId,
+        typeof pageParam === 'string' ? pageParam : undefined,
+        signal,
+      );
+      if (useAuthStore.getState().sessionId !== sessionId)
+        throw new Error('Your account changed. Reopen Earnings.');
+      return result;
+    },
+    queryKey: hostWithdrawalsKey(sessionId),
   });
+};

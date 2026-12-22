@@ -9,6 +9,7 @@ import {
   getFloatingTabBarStyle,
 } from '@/components/ui/FloatingTabBar';
 import { ui } from '@/components/ui/theme';
+import { AnimatedTabIcon } from '@/components/ui/motion';
 
 type TabIconProps = {
   color: ColorValue;
@@ -160,7 +161,9 @@ export default function HostLayout() {
         name="dashboard"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <DashboardTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <DashboardTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Dashboard" />
@@ -172,7 +175,9 @@ export default function HostLayout() {
         name="recent"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <RecentTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <RecentTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Recent" />
@@ -184,7 +189,9 @@ export default function HostLayout() {
         name="profile"
         options={{
           tabBarIcon: ({ color, focused, size }) => (
-            <ProfileTabIcon color={color} focused={focused} size={size} />
+            <AnimatedTabIcon focused={focused}>
+              <ProfileTabIcon color={color} focused={focused} size={size} />
+            </AnimatedTabIcon>
           ),
           tabBarLabel: ({ color, focused }) => (
             <TabLabel color={color} focused={focused} label="Profile" />
@@ -193,13 +200,24 @@ export default function HostLayout() {
         }}
       />
       <Tabs.Screen name="earnings" options={{ href: null }} />
+      <Tabs.Screen name="earnings-activity" options={{ href: null }} />
       <Tabs.Screen name="calls" options={{ href: null }} />
+      <Tabs.Screen name="calls/[callId]" options={{ href: null }} />
       <Tabs.Screen name="leaderboard" options={{ href: null }} />
+      <Tabs.Screen name="rank-details" options={{ href: null }} />
+      <Tabs.Screen name="rank-events/[eventId]" options={{ href: null }} />
       <Tabs.Screen name="profile-edit" options={{ href: null }} />
       <Tabs.Screen name="bank-account-add" options={{ href: null }} />
       <Tabs.Screen name="referrals" options={{ href: null }} />
       <Tabs.Screen name="settings" options={{ href: null }} />
+      <Tabs.Screen name="device-sessions" options={{ href: null }} />
+      <Tabs.Screen name="delete-account" options={{ href: null }} />
+      <Tabs.Screen name="support" options={{ href: null }} />
+      <Tabs.Screen name="support-ticket/[ticketId]" options={{ href: null }} />
+      <Tabs.Screen name="notifications" options={{ href: null }} />
+      <Tabs.Screen name="notification-preferences" options={{ href: null }} />
       <Tabs.Screen name="withdrawal" options={{ href: null }} />
+      <Tabs.Screen name="withdrawals/[payoutId]" options={{ href: null }} />
     </Tabs>
   );
 }

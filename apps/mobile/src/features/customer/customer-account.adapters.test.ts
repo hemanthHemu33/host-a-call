@@ -10,6 +10,7 @@ describe('customer account adapter', () => {
     getInitialDeepLink: vi.fn(),
     scheduleLocalNotification: vi.fn(),
     subscribeToDeepLinks: vi.fn(() => () => undefined),
+    subscribeToForegroundNotifications: vi.fn(() => () => undefined),
   };
 
   const createAdapter = (

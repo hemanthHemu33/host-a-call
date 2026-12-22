@@ -5,9 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
-  type TextInputProps,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -46,36 +44,9 @@ export const SetupProgress = ({
   total: number;
 }) => (
   <View accessibilityRole="progressbar" style={styles.progressTrack}>
-    <View
-      style={[styles.progressFill, { flex: Math.max(0, current) }]}
-    />
+    <View style={[styles.progressFill, { flex: Math.max(0, current) }]} />
     <View style={{ flex: Math.max(0, total - current) }} />
   </View>
-);
-
-export const OptionButton = ({
-  children,
-  onPress,
-  selected,
-}: PropsWithChildren<{
-  onPress: () => void;
-  selected: boolean;
-}>) => (
-  <Pressable
-    accessibilityRole="checkbox"
-    accessibilityState={{ checked: selected }}
-    onPress={onPress}
-    style={({ pressed }) => [
-      styles.optionButton,
-      selected ? styles.optionButtonSelected : null,
-      pressed ? styles.buttonPressed : null,
-    ]}
-  >
-    <Text style={[styles.optionText, selected ? styles.optionTextSelected : null]}>
-      {selected ? '✓  ' : ''}
-      {children}
-    </Text>
-  </Pressable>
 );
 
 export const Notice = ({
@@ -85,10 +56,6 @@ export const Notice = ({
   <Text style={[styles.notice, error ? styles.noticeError : styles.noticeInfo]}>
     {children}
   </Text>
-);
-
-export const Input = (props: TextInputProps) => (
-  <TextInput placeholderTextColor="#7f6b76" style={styles.input} {...props} />
 );
 
 export const PrimaryButton = ({
@@ -119,26 +86,7 @@ export const PrimaryButton = ({
   </Pressable>
 );
 
-export const SecondaryButton = ({
-  children,
-  disabled = false,
-  onPress,
-}: PropsWithChildren<{ disabled?: boolean; onPress: () => void }>) => (
-  <Pressable
-    accessibilityRole="button"
-    disabled={disabled}
-    onPress={onPress}
-    style={({ pressed }) => [
-      styles.secondaryButton,
-      disabled && styles.buttonDisabled,
-      pressed && !disabled && styles.buttonPressed,
-    ]}
-  >
-    <Text style={styles.secondaryButtonText}>{children}</Text>
-  </Pressable>
-);
-
-export const styles = StyleSheet.create({
+const styles = StyleSheet.create({
   body: {
     color: '#655764',
     fontSize: 16,
@@ -173,16 +121,6 @@ export const styles = StyleSheet.create({
     padding: 24,
     width: '100%',
   },
-  input: {
-    backgroundColor: 'rgba(255,255,255,0.68)',
-    borderColor: '#dfcbd5',
-    borderRadius: 12,
-    borderWidth: 1,
-    color: '#241b21',
-    fontSize: 17,
-    minHeight: 52,
-    paddingHorizontal: 16,
-  },
   notice: {
     borderRadius: 10,
     fontSize: 14,
@@ -205,27 +143,6 @@ export const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 14,
     padding: 18,
-  },
-  optionButton: {
-    backgroundColor: 'rgba(255,255,255,0.5)',
-    borderColor: 'rgba(201,54,116,0.24)',
-    borderRadius: 14,
-    borderWidth: 1,
-    minHeight: 52,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  optionButtonSelected: {
-    backgroundColor: 'rgba(201,54,116,0.12)',
-    borderColor: '#c93674',
-  },
-  optionText: {
-    color: '#4e3d47',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  optionTextSelected: {
-    color: '#9f275a',
   },
   primaryButton: {
     alignItems: 'center',
@@ -256,20 +173,6 @@ export const styles = StyleSheet.create({
   safeArea: {
     backgroundColor: 'transparent',
     flex: 1,
-  },
-  secondaryButton: {
-    alignItems: 'center',
-    borderColor: '#c93674',
-    borderRadius: 12,
-    borderWidth: 1,
-    justifyContent: 'center',
-    minHeight: 52,
-    paddingHorizontal: 16,
-  },
-  secondaryButtonText: {
-    color: '#a92a5f',
-    fontSize: 16,
-    fontWeight: '700',
   },
   title: {
     color: '#241b21',

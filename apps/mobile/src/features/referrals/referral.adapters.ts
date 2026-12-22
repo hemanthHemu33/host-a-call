@@ -11,16 +11,23 @@ import {
 import { mobileRuntimeConfig } from '@/config/runtime';
 import { frontendServices } from '@/services/adapters';
 import {
-  createHttpReferralContractClient,
   createMockReferralContractClient,
   referralContractClient,
-  type ReferralCodeValidationContract,
   type ReferralContractClient,
   type ReferralContractHistoryRecord,
   type ReferralContractOverview,
   type ReferralInviteAttribution,
 } from '@/services/referrals/referral-contract';
 import { useDevelopmentScenarioStore } from '@/store/development.store';
+import { useAuthStore } from '@/store/auth.store';
+import { featureAllowed } from '../platform-policy/platform-policy.state';
+import { withSamvadTokenRefresh } from '../auth/samvad-session.storage';
+import {
+  getSamvadReferralDetail,
+  getSamvadReferralHistory,
+  getSamvadReferralOverview,
+  resolveSamvadReferralInvitation,
+} from './samvad-referrals.api';
 
 import {
   referralHistoryRecordSchema,
@@ -48,6 +55,7 @@ export type ReferralShareInput = {
 type ReferralDataInput = {
   customerId: string;
   ownReferralCode: string;
+  signal?: AbortSignal;
 };
 
 type ReferralDetailInput = ReferralDataInput & {
@@ -234,14 +242,6 @@ const mapContractOverviewToUi = async ({
     shareMessage: overview.shareMessage,
   });
 
-export const mapReferralValidationContract = (
-  validation: ReferralCodeValidationContract,
-) => ({
-  code: validation.code,
-  message: validation.message,
-  outcome: validation.outcome,
-});
-
 export const createReferralFeatureAdapter = ({
   bridge = shareBridge,
   contractClient = referralContractClient,
@@ -347,14 +347,92 @@ export const createMockReferralFeatureAdapter = (
     providerMode: 'mock',
   });
 
+export const loadReferralHistoryPage = async (
+  customerId: string,
+  cursor: string,
+  signal?: AbortSignal,
+) => {
+  const { result } = await withSamvadTokenRefresh(
+    (token) => getSamvadReferralHistory(token, cursor, signal),
+    signal,
+  );
+  if (result.ownerId !== customerId)
+    throw new Error('Your account changed. Reopen Referrals.');
+  return result;
+};
+const connectedOwner = () => {
+  const state = useAuthStore.getState();
+  if (state.role !== 'customer' || !state.sessionId)
+    throw new Error('Sign in as a Caller to view referrals.');
+  return state.sessionId;
+};
+const currentInvitation = async (input: ReferralShareInput) => {
+  const owner = connectedOwner();
+  if (!featureAllowed('referrals'))
+    throw new Error('Referral invitations are currently unavailable.');
+  const { result } = await withSamvadTokenRefresh((token) =>
+    getSamvadReferralOverview(token),
+  );
+  if (
+    connectedOwner() !== owner ||
+    result.ownerId !== owner ||
+    !featureAllowed('referrals') ||
+    !result.sharingAvailable ||
+    result.ownReferralCode !== input.code ||
+    result.shareLink !== input.link ||
+    result.shareMessage !== input.message
+  )
+    throw new Error(
+      'This invitation changed or is unavailable. Refresh Referrals before sharing.',
+    );
+  return input;
+};
 export const createConnectedReferralFeatureAdapter = (
   bridge: ReferralShareBridge = shareBridge,
-): ReferralFeatureAdapter =>
-  createReferralFeatureAdapter({
-    bridge,
-    contractClient: createHttpReferralContractClient(),
-    providerMode: mobileRuntimeConfig.providerMode,
-  });
+): ReferralFeatureAdapter => ({
+  async getReferralOverview({ customerId, signal }) {
+    if (connectedOwner() !== customerId)
+      throw new Error('Your account changed. Reopen Referrals.');
+    const { result } = await withSamvadTokenRefresh(
+      (token) => getSamvadReferralOverview(token, signal),
+      signal,
+    );
+    if (result.ownerId !== customerId)
+      throw new Error('Your account changed. Reopen Referrals.');
+    return referralOverviewSchema.parse(result);
+  },
+  async getReferralDetail({ customerId, referralId, signal }) {
+    if (connectedOwner() !== customerId)
+      throw new Error('Your account changed. Reopen Referrals.');
+    const { result } = await withSamvadTokenRefresh(
+      (token) => getSamvadReferralDetail(token, referralId, signal),
+      signal,
+    );
+    if (result.ownerId !== customerId)
+      throw new Error('Your account changed. Reopen Referrals.');
+    return result.record;
+  },
+  getUiState: () => loadReferralUiState(connectedOwner()),
+  markRewardCelebrationSeen: (id) =>
+    markReferralCelebrationSeen(id, connectedOwner()),
+  async copyReferralLink(input) {
+    const verified = await currentInvitation(input);
+    await bridge.copyText(verified.link);
+    return { kind: 'copied', notice: 'Referral link copied.' };
+  },
+  async shareReferralInvitation(input) {
+    const verified = await currentInvitation(input);
+    const result = await bridge.openShareSheet({
+      message: `${verified.message}\n${verified.link}`,
+      title: 'Invite a Caller',
+      url: verified.link,
+    });
+    return result.action === Share.dismissedAction
+      ? { kind: 'dismissed', notice: 'Share sheet closed.' }
+      : { kind: 'shared', notice: 'Referral link ready to send.' };
+  },
+  resolveInviteAttribution: ({ code }) => resolveSamvadReferralInvitation(code),
+});
 
 export const referralFeatureAdapter =
   mobileRuntimeConfig.providerMode === 'mock'

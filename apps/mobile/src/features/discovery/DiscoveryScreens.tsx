@@ -1,10 +1,10 @@
-﻿import { FlashList } from '@shopify/flash-list';
-import { useRouter } from 'expo-router';
+﻿import { FlashList, type FlashListRef } from '@shopify/flash-list';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
   Image,
   Pressable,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Text,
   View,
@@ -30,12 +30,11 @@ import {
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 
-import { normalizeApiError, type HostSummary } from '@connecto/domain';
+import { normalizeApiError, type Language, type Money } from '@connecto/domain';
 
 import { resolveCustomerAvatarSource } from '@/assets/avatars/customer-avatars';
 import { LottieIllustration } from '@/components/animations/LottieIllustration';
 
-import demoHostVoiceIntro from '../../assets/audio/host-intro-demo.wav';
 import { BackHeader } from '@/components/ui/navigation';
 import { Screen, ScrollScreen, useResponsiveLayout } from '@/components/layout';
 import { Button } from '@/components/ui/controls';
@@ -53,8 +52,13 @@ import {
   outgoingCallRouteParamsForHost,
   outgoingCallRouteParamsForRandomHosts,
 } from '@/features/calls/call.preconnect';
+import { persistAuthSnapshot } from '@/features/auth/auth.storage';
+import { clearSamvadTokens } from '@/features/auth/samvad-session.storage';
+import { useHaptics } from '@/motion/MotionProvider';
 import { usePulseStyle } from '@/motion/reanimated';
+import { clearNavigationSession } from '@/navigation/navigation-store';
 import { appRoutes } from '@/navigation/routes';
+import { getAuthSnapshot, useAuthStore } from '@/store/auth.store';
 
 import {
   applyDiscoveryFilters,
@@ -62,7 +66,6 @@ import {
   defaultDiscoveryPreferences,
   formatFilterCountLabel,
   hasPreferredLanguageOnlineHosts,
-  sortDiscoveryHosts,
   type DiscoveryFilters,
   type DiscoveryLanguageFilter,
   type DiscoveryPreferences,
@@ -72,12 +75,9 @@ import {
   loadDiscoveryPreferences,
   persistDiscoveryPreferences,
 } from './discovery.storage';
-import {
-  formatMoney,
-  useCustomerProfileQuery,
-  useHostsQuery,
-  useWalletQuery,
-} from '../data/mobileDataHooks';
+import { useDiscoveryHomeQuery } from './discovery.hooks';
+import { usePacedDiscoveryContinuation } from './discovery.continuation';
+import type { DiscoveryHost } from './discovery.types';
 
 type DiscoveryBanner = null | {
   message: string;
@@ -102,47 +102,39 @@ const decodeSvgDataUri = (uri: string | undefined) => {
   }
 };
 
-const languageFilterOptions = [
-  {
-    description: 'Show every supported host language.',
-    label: 'All languages',
-    value: 'all',
-  },
-  {
-    description: 'Prioritise English-first conversations.',
-    label: 'English',
-    value: 'English',
-  },
-  {
-    description: 'Prioritise Hindi-speaking hosts.',
-    label: 'Hindi',
-    value: 'Hindi',
-  },
-  {
-    description: 'Prioritise Telugu-speaking hosts.',
-    label: 'Telugu',
-    value: 'Telugu',
-  },
-  {
-    description: 'Prioritise Tamil-speaking hosts.',
-    label: 'Tamil',
-    value: 'Tamil',
-  },
-  {
-    description: 'Prioritise Kannada-speaking hosts.',
-    label: 'Kannada',
-    value: 'Kannada',
-  },
-  {
-    description: 'Prioritise Malayalam-speaking hosts.',
-    label: 'Malayalam',
-    value: 'Malayalam',
-  },
-] as const satisfies readonly {
-  description: string;
-  label: string;
-  value: DiscoveryLanguageFilter;
-}[];
+const languageFilterOptions = (
+  languages: readonly Language[],
+  selected: DiscoveryLanguageFilter,
+) => {
+  const availableLanguages =
+    selected === 'all' || languages.includes(selected)
+      ? languages
+      : [...languages, selected];
+
+  return [
+    {
+      description: 'Show every supported host language.',
+      label: 'All languages',
+      value: 'all',
+    },
+    ...availableLanguages.map((language) => ({
+      description: `Show Hosts who speak ${language}.`,
+      label: language,
+      value: language,
+    })),
+  ] satisfies readonly {
+    description: string;
+    label: string;
+    value: DiscoveryLanguageFilter;
+  }[];
+};
+
+const formatMoney = (money: Money) =>
+  new Intl.NumberFormat('en-IN', {
+    currency: money.currency,
+    maximumFractionDigits: 0,
+    style: 'currency',
+  }).format(money.amountPaise / 100);
 
 const rankFilterOptions = [
   {
@@ -377,46 +369,120 @@ function RandomCallButton({ onPress }: { onPress: () => void }) {
   );
 }
 
-const expertCategories = [
-  'All',
-  'Star',
-  'Relationship',
-  'Marriage',
-  'Confidence',
-] as const;
+function ExpertCategoryStrip({
+  categories,
+  onSelect,
+  selected,
+  metadata,
+}: {
+  categories: readonly string[];
+  onSelect: (category: string | null) => void;
+  selected: string | null;
+  metadata: ReturnType<typeof useDiscoveryHomeQuery>['metadata'];
+}) {
+  const list = useRef<FlatList<string>>(null);
+  useEffect(() => {
+    if (metadata.generation > 0)
+      list.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [metadata.generation, metadata.revision]);
+  const options = [
+    'All',
+    ...categories,
+    ...(selected !== null && !categories.includes(selected) ? [selected] : []),
+  ];
 
-function ExpertCategoryStrip() {
   return (
-    <ScrollView
+    <FlatList
+      ref={list}
+      testID="discovery-category-list"
       horizontal
+      data={options}
+      keyExtractor={(category) => category}
       contentContainerStyle={styles.categoryStrip}
       showsHorizontalScrollIndicator={false}
-    >
-      {expertCategories.map((category, index) => {
-        const selected = index === 0;
+      maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+      onStartReachedThreshold={0.5}
+      onStartReached={() => {
+        if (
+          metadata.hasPreviousPage &&
+          !metadata.isFetching &&
+          !metadata.isError
+        )
+          metadata.requestPreviousPage();
+      }}
+      onEndReachedThreshold={0.5}
+      onEndReached={() => {
+        if (metadata.hasNextPage && !metadata.isFetching && !metadata.isError)
+          metadata.requestNextPage();
+      }}
+      ListHeaderComponent={
+        metadata.isFetchingPreviousPage || metadata.isContinuingBackward ? (
+          <ActivityIndicator
+            accessibilityLabel="Loading earlier categories"
+            color={ui.color.text.primary}
+            size="small"
+          />
+        ) : metadata.isFetchPreviousPageError ? (
+          <Button
+            compact
+            title="Retry"
+            onPress={() => {
+              void metadata.fetchPreviousPage({ cancelRefetch: false });
+            }}
+          />
+        ) : null
+      }
+      ListFooterComponent={
+        metadata.isFetchingNextPage ||
+        metadata.isContinuingAutomatically ||
+        metadata.isRefreshingFromStart ? (
+          <ActivityIndicator
+            accessibilityLabel="Loading more categories"
+            color={ui.color.text.primary}
+            size="small"
+          />
+        ) : metadata.isError && !metadata.isFetchPreviousPageError ? (
+          <Button
+            compact
+            title="Retry"
+            onPress={() => {
+              void (metadata.isFetchNextPageError
+                ? metadata.fetchNextPage({ cancelRefetch: false })
+                : metadata.refetch());
+            }}
+          />
+        ) : null
+      }
+      renderItem={({ item: category }) => {
+        const isSelected =
+          category === 'All' ? selected === null : selected === category;
 
         return (
           <Pressable
             accessibilityLabel={`Filter ${category}`}
             accessibilityRole="button"
+            accessibilityState={{ selected: isSelected }}
             key={category}
+            onPress={() => {
+              onSelect(category === 'All' ? null : category);
+            }}
             style={[
               styles.categoryChip,
-              selected ? styles.categoryChipSelected : null,
+              isSelected ? styles.categoryChipSelected : null,
             ]}
           >
             <Text
               style={[
                 styles.categoryText,
-                selected ? styles.categoryTextSelected : null,
+                isSelected ? styles.categoryTextSelected : null,
               ]}
             >
               {category}
             </Text>
           </Pressable>
         );
-      })}
-    </ScrollView>
+      }}
+    />
   );
 }
 
@@ -431,10 +497,10 @@ const DiscoveryHostCard = memo(function DiscoveryHostCard({
   voicePreviewPlaying,
 }: {
   animationsEnabled: boolean;
-  host: HostSummary;
+  host: DiscoveryHost;
   loading: boolean;
-  onToggleVoicePreview: (host: HostSummary) => void;
-  onVoiceCall: (host: HostSummary) => void;
+  onToggleVoicePreview: (host: DiscoveryHost) => void;
+  onVoiceCall: (host: DiscoveryHost) => void;
   voicePreviewActive: boolean;
   voicePreviewElapsedSeconds: number;
   voicePreviewPlaying: boolean;
@@ -447,11 +513,12 @@ const DiscoveryHostCard = memo(function DiscoveryHostCard({
   const avatarSource = resolveCustomerAvatarSource(host.profileImageUri);
   const profileSvgMarkup =
     avatarSource === undefined ? decodeSvgDataUri(host.profileImageUri) : null;
-  const usingDemoVoiceIntro = host.voiceIntro?.recordingUri === undefined;
-  const voicePreviewDurationSeconds = usingDemoVoiceIntro
-    ? 7
-    : (host.voiceIntro?.durationSeconds ?? 14);
-  const showVoicePreviewTime = voicePreviewActive && voicePreviewPlaying;
+  const hasVoiceIntro = host.voiceIntro !== undefined;
+  const voicePreviewDurationSeconds = host.voiceIntro?.durationSeconds ?? 0;
+  const showVoicePreviewTime =
+    voicePreviewActive &&
+    voicePreviewPlaying &&
+    voicePreviewDurationSeconds > 0;
 
   return (
     <View>
@@ -514,50 +581,50 @@ const DiscoveryHostCard = memo(function DiscoveryHostCard({
               ]}
             />
           </View>
-          <Pressable
-            accessibilityHint={
-              usingDemoVoiceIntro
-                ? 'Plays the bundled demonstration host introduction.'
-                : 'Plays the host voice recording submitted for verification.'
-            }
-            accessibilityLabel={`${
-              voicePreviewPlaying ? 'Pause' : 'Play'
-            } ${host.displayName}'s voice intro`}
-            accessibilityRole="button"
-            accessibilityState={{ selected: voicePreviewPlaying }}
-            hitSlop={ui.hitSlop}
-            onPress={() => {
-              onToggleVoicePreview(host);
-            }}
-            style={({ pressed }) => [
-              styles.profileVoicePreviewTrigger,
-              compact ? styles.profileVoicePreviewTriggerCompact : null,
-              pressed ? styles.pressed : null,
-            ]}
-          >
-            <View
-              style={[
-                styles.profileVoicePreviewButton,
-                voicePreviewPlaying
-                  ? styles.profileVoicePreviewButtonPlaying
-                  : null,
+          {hasVoiceIntro ? (
+            <Pressable
+              accessibilityHint="Plays the Host's approved voice introduction."
+              accessibilityLabel={`${
+                voicePreviewPlaying ? 'Pause' : 'Play'
+              } ${host.displayName}'s voice intro`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: voicePreviewPlaying }}
+              hitSlop={ui.hitSlop}
+              onPress={() => {
+                onToggleVoicePreview(host);
+              }}
+              style={({ pressed }) => [
+                styles.profileVoicePreviewTrigger,
+                compact ? styles.profileVoicePreviewTriggerCompact : null,
+                pressed ? styles.pressed : null,
               ]}
             >
-              {voicePreviewPlaying ? (
-                <Pause
-                  color={ui.color.text.inverse}
-                  fill={ui.color.text.inverse}
-                  size={14}
-                />
-              ) : (
-                <Play
-                  color={ui.color.text.inverse}
-                  fill={ui.color.text.inverse}
-                  size={14}
-                />
-              )}
-            </View>
-          </Pressable>
+              <View
+                style={[
+                  styles.profileVoicePreviewButton,
+                  voicePreviewPlaying
+                    ? styles.profileVoicePreviewButtonPlaying
+                    : null,
+                ]}
+              >
+                {voicePreviewPlaying ? (
+                  <Pause
+                    color={ui.color.text.inverse}
+                    fill={ui.color.text.inverse}
+                    size={14}
+                  />
+                ) : (
+                  <Play
+                    color={ui.color.text.inverse}
+                    fill={ui.color.text.inverse}
+                    size={14}
+                  />
+                )}
+              </View>
+            </Pressable>
+          ) : (
+            <Text style={styles.profileVoiceUnavailable}>No intro</Text>
+          )}
           <View
             style={[
               styles.profileVoicePlaybackWrap,
@@ -604,22 +671,26 @@ const DiscoveryHostCard = memo(function DiscoveryHostCard({
               >
                 {host.displayName}
               </Text>
-              <Text
-                style={[
-                  styles.profileSeparator,
-                  compact ? styles.profileSeparatorCompact : null,
-                ]}
-              >
-                {'\u2022'}
-              </Text>
-              <Text
-                style={[
-                  styles.profileAge,
-                  compact ? styles.profileAgeCompact : null,
-                ]}
-              >
-                {String(host.age)} Y
-              </Text>
+              {host.age === undefined ? null : (
+                <>
+                  <Text
+                    style={[
+                      styles.profileSeparator,
+                      compact ? styles.profileSeparatorCompact : null,
+                    ]}
+                  >
+                    {'\u2022'}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.profileAge,
+                      compact ? styles.profileAgeCompact : null,
+                    ]}
+                  >
+                    {String(host.age)} Y
+                  </Text>
+                </>
+              )}
             </View>
           </View>
           {host.location !== undefined ? (
@@ -693,13 +764,13 @@ const DiscoveryHostCard = memo(function DiscoveryHostCard({
               compact ? styles.profileLanguageCompact : null,
             ]}
           >
-            {host.language}
+            {host.languages.join(', ')}
           </Text>
           <Pressable
             accessibilityLabel={`Start voice call with ${host.displayName}`}
             accessibilityRole="button"
-            accessibilityState={{ busy: loading }}
-            disabled={loading}
+            accessibilityState={{ busy: loading, disabled: !online }}
+            disabled={loading || !online}
             hitSlop={ui.hitSlop}
             onPress={() => {
               onVoiceCall(host);
@@ -708,7 +779,7 @@ const DiscoveryHostCard = memo(function DiscoveryHostCard({
               styles.profileCallButton,
               compact ? styles.profileCallButtonCompact : null,
               pressed ? styles.pressed : null,
-              loading ? styles.hostCallPillDisabled : null,
+              loading || !online ? styles.hostCallPillDisabled : null,
             ]}
           >
             {loading ? (
@@ -768,6 +839,7 @@ function DiscoveryFilterEditor({
   appliedFilters,
   draftFilters,
   hostCountLabel,
+  languages,
   onApply,
   onChange,
   onReset,
@@ -775,6 +847,7 @@ function DiscoveryFilterEditor({
   appliedFilters: DiscoveryFilters;
   draftFilters: DiscoveryFilters;
   hostCountLabel: string;
+  languages: readonly Language[];
   onApply: () => void;
   onChange: (filters: DiscoveryFilters) => void;
   onReset: () => void;
@@ -793,21 +866,23 @@ function DiscoveryFilterEditor({
       <View style={styles.filterSection}>
         <Text style={styles.filterSectionTitle}>Language</Text>
         <View style={styles.optionStack}>
-          {languageFilterOptions.map((option) => (
-            <RadioCard
-              description={option.description}
-              key={option.value}
-              label={option.label}
-              onPress={() => {
-                onChange({
-                  ...draftFilters,
-                  language: option.value,
-                });
-              }}
-              selected={draftFilters.language === option.value}
-              testID={`discovery-filter-language-${option.value}`}
-            />
-          ))}
+          {languageFilterOptions(languages, draftFilters.language).map(
+            (option) => (
+              <RadioCard
+                description={option.description}
+                key={option.value}
+                label={option.label}
+                onPress={() => {
+                  onChange({
+                    ...draftFilters,
+                    language: option.value,
+                  });
+                }}
+                selected={draftFilters.language === option.value}
+                testID={`discovery-filter-language-${option.value}`}
+              />
+            ),
+          )}
         </View>
       </View>
 
@@ -885,33 +960,50 @@ function DiscoveryFilterEditor({
   );
 }
 
-function useDiscoveryViewModel() {
-  const hostsQuery = useHostsQuery();
-  const walletQuery = useWalletQuery();
-  const profileQuery = useCustomerProfileQuery();
+function useDiscoveryViewModel(autoPageHosts = true) {
+  const [screenFocused, setScreenFocused] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      setScreenFocused(true);
+      return () => {
+        setScreenFocused(false);
+      };
+    }, []),
+  );
+  const sessionId = useAuthStore((state) => state.sessionId);
   const { save, state, reload } = useDiscoveryPreferencesState();
   const [draftFiltersOverride, setDraftFiltersOverride] =
     useState<DiscoveryFilters | null>(null);
   const [banner, setBanner] = useState<DiscoveryBanner>(null);
   const [callingHostId, setCallingHostId] = useState<string | null>(null);
-  const [, setSavingPreferences] = useState(false);
+  const [selectedIntent, setSelectedIntent] = useState<string | null>(null);
+  const haptics = useHaptics();
   const router = useRouter();
   const randomCallCursorRef = useRef(0);
+  const sessionRedirectStartedRef = useRef(false);
 
   const preferences = useMemo<DiscoveryPreferences>(
     () => (state.kind === 'ready' ? state.data : defaultDiscoveryPreferences),
     [state],
   );
   const draftFilters = draftFiltersOverride ?? preferences.filters;
+  const homeQuery = useDiscoveryHomeQuery(
+    preferences.filters,
+    selectedIntent,
+    state.kind === 'ready' && screenFocused,
+  );
   const setDraftFilters = useCallback((filters: DiscoveryFilters) => {
     setDraftFiltersOverride(filters);
   }, []);
-  const allHosts = useMemo(() => hostsQuery.data ?? [], [hostsQuery.data]);
-  const preferredLanguages = useMemo(
-    () => profileQuery.data?.preferredLanguages ?? [],
-    [profileQuery.data?.preferredLanguages],
+  const allHosts = useMemo(
+    () => homeQuery.data?.hosts ?? [],
+    [homeQuery.data?.hosts],
   );
-  const filteredHosts = useMemo(
+  const preferredLanguages = useMemo(
+    () => homeQuery.data?.preferredLanguages ?? [],
+    [homeQuery.data?.preferredLanguages],
+  );
+  const preferenceFilteredHosts = useMemo(
     () =>
       applyDiscoveryFilters(
         allHosts,
@@ -920,11 +1012,32 @@ function useDiscoveryViewModel() {
       ),
     [allHosts, preferences.blockedHostIds, preferences.filters],
   );
-  const sortedHosts = useMemo(
-    () => sortDiscoveryHosts(filteredHosts, preferredLanguages),
-    [filteredHosts, preferredLanguages],
+  const filteredHosts = preferenceFilteredHosts;
+  const visibleHosts = filteredHosts;
+  const { hasContinuationPage, isFetching, isError, fetchContinuationPage } =
+    homeQuery;
+  const pagingIdentity = useMemo(
+    () => ({
+      filters: preferences.filters,
+      selectedIntent,
+      window: homeQuery.continuationIdentity,
+    }),
+    [preferences.filters, selectedIntent, homeQuery.continuationIdentity],
   );
-  const visibleHosts = sortedHosts;
+  const continuingHosts = usePacedDiscoveryContinuation({
+    enabled:
+      autoPageHosts &&
+      screenFocused &&
+      state.kind === 'ready' &&
+      (visibleHosts.length === 0 || homeQuery.needsContinuation) &&
+      hasContinuationPage &&
+      !isFetching &&
+      !isError,
+    sessionId,
+    identity: pagingIdentity,
+    cursor: homeQuery.continuationCursor,
+    fetchNextPage: fetchContinuationPage,
+  });
   const randomCallHosts = useMemo(
     () =>
       visibleHosts.filter(
@@ -949,36 +1062,35 @@ function useDiscoveryViewModel() {
 
   const refreshAll = useCallback(async () => {
     setBanner(null);
-    await Promise.all([
-      hostsQuery.refetch(),
-      walletQuery.refetch(),
-      profileQuery.refetch(),
-      reload(),
-    ]);
-  }, [hostsQuery, profileQuery, reload, walletQuery]);
+    await Promise.all([homeQuery.refetch(), reload()]);
+    haptics.lightImpact();
+  }, [haptics, homeQuery, reload]);
 
   const savePreferences = useCallback(
     async (nextPreferences: DiscoveryPreferences) => {
-      setSavingPreferences(true);
-
-      try {
-        await save(nextPreferences);
-      } finally {
-        setSavingPreferences(false);
-      }
+      const saved = await save(nextPreferences);
+      haptics.success();
+      return saved;
     },
-    [save],
+    [haptics, save],
   );
 
   const openAddMoney = useCallback(() => {
+    haptics.selection();
     router.push({
       params: { returnTo: appRoutes.customerHome.path },
       pathname: appRoutes.customerAddMoney.path,
     });
-  }, [router]);
+  }, [haptics, router]);
 
   const startVoiceCall = useCallback(
-    (host: HostSummary) => {
+    (host: DiscoveryHost) => {
+      if (host.availability !== 'online') {
+        haptics.warning();
+        return;
+      }
+
+      haptics.mediumConfirm();
       setCallingHostId(host.id);
       setBanner(null);
 
@@ -997,13 +1109,14 @@ function useDiscoveryViewModel() {
         setCallingHostId(null);
       }
     },
-    [router],
+    [haptics, router],
   );
 
   const startRandomVoiceCall = useCallback(() => {
     setBanner(null);
 
     if (randomCallHosts.length === 0) {
+      haptics.warning();
       setBanner({
         message:
           'No online hosts are available for random calling right now. Try again after a refresh.',
@@ -1027,6 +1140,7 @@ function useDiscoveryViewModel() {
     }
 
     try {
+      haptics.mediumConfirm();
       router.push({
         params: outgoingCallRouteParamsForRandomHosts(candidateHosts),
         pathname: appRoutes.callOutgoing.path,
@@ -1040,31 +1154,61 @@ function useDiscoveryViewModel() {
     } finally {
       setCallingHostId(null);
     }
-  }, [randomCallHosts, router]);
+  }, [haptics, randomCallHosts, router]);
+
+  const selectIntent = useCallback(
+    (intent: string | null) => {
+      haptics.selection();
+      setSelectedIntent(intent);
+    },
+    [haptics],
+  );
+
+  useEffect(() => {
+    const error = normalizeApiError(homeQuery.error);
+
+    if (
+      !homeQuery.isError ||
+      error.code !== 'unauthorized' ||
+      sessionRedirectStartedRef.current
+    ) {
+      return;
+    }
+
+    sessionRedirectStartedRef.current = true;
+    void (async () => {
+      await clearSamvadTokens().catch(() => undefined);
+      const route = clearNavigationSession();
+      await persistAuthSnapshot(getAuthSnapshot()).catch(() => undefined);
+      router.replace(route);
+    })();
+  }, [homeQuery.error, homeQuery.isError, router]);
 
   return {
+    availableLanguages: homeQuery.data?.filters.languages ?? [],
+    continuingHosts,
     banner,
     blockedHostIds: preferences.blockedHostIds,
     callingHostId,
+    categories: homeQuery.data?.filters.intents ?? [],
     draftFilters,
     fallbackLanguage,
     filteredHosts,
-    hostsQuery,
+    homeQuery,
     openAddMoney,
     preferredLanguages,
     preferences,
     preferencesState: state,
     previewCount,
-    profileQuery,
     refreshAll,
     savePreferences,
+    selectIntent,
+    selectedIntent,
     setBanner,
     setDraftFilters,
-    sortedHosts,
     startRandomVoiceCall,
     startVoiceCall,
     visibleHosts,
-    walletQuery,
   };
 }
 
@@ -1075,9 +1219,15 @@ function DiscoveryScreenBody({
 }) {
   const insets = useSafeAreaInsets();
   const [listInteracting, setListInteracting] = useState(false);
+  const list = useRef<FlashListRef<DiscoveryHost>>(null);
+  useEffect(() => {
+    if (viewModel.homeQuery.generation > 0)
+      list.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [viewModel.homeQuery.generation, viewModel.homeQuery.revision]);
   const [voicePreviewHostId, setVoicePreviewHostId] = useState<string | null>(
     null,
   );
+  const haptics = useHaptics();
   const voicePreviewPlayer = useAudioPlayer(undefined, {
     updateInterval: 200,
   });
@@ -1085,28 +1235,24 @@ function DiscoveryScreenBody({
   const tabContentInset = getFloatingTabBarContentInset(insets.bottom);
   const loading =
     viewModel.preferencesState.kind === 'loading' ||
-    viewModel.hostsQuery.isPending ||
-    viewModel.walletQuery.isPending ||
-    viewModel.profileQuery.isPending;
+    viewModel.homeQuery.isPending;
 
-  const blockingError =
-    viewModel.hostsQuery.isError ||
-    viewModel.walletQuery.isError ||
-    viewModel.profileQuery.isError;
-
-  const error = blockingError
-    ? normalizeApiError(
-        viewModel.hostsQuery.error ??
-          viewModel.walletQuery.error ??
-          viewModel.profileQuery.error,
-      )
-    : null;
+  const error =
+    viewModel.homeQuery.isError && viewModel.homeQuery.data === undefined
+      ? normalizeApiError(viewModel.homeQuery.error)
+      : null;
 
   const activeVoicePreviewHostId = voicePreviewHostId;
 
   const toggleVoicePreview = useCallback(
-    (host: HostSummary) => {
-      const recordingUri = host.voiceIntro?.recordingUri ?? demoHostVoiceIntro;
+    (host: DiscoveryHost) => {
+      const recordingUri = host.voiceIntro?.recordingUri;
+
+      if (recordingUri === undefined) {
+        return;
+      }
+
+      haptics.selection();
 
       if (voicePreviewHostId === host.id) {
         if (voicePreviewStatus.playing) {
@@ -1133,6 +1279,7 @@ function DiscoveryScreenBody({
       voicePreviewPlayer,
       voicePreviewStatus.didJustFinish,
       voicePreviewStatus.playing,
+      haptics,
     ],
   );
 
@@ -1190,14 +1337,15 @@ function DiscoveryScreenBody({
       <View style={styles.homeFixedHeader}>
         <DiscoveryHeader
           balanceLabel={
-            viewModel.walletQuery.data === undefined
+            viewModel.homeQuery.data === undefined
               ? '-'
-              : formatMoney(viewModel.walletQuery.data.balance)
+              : formatMoney(viewModel.homeQuery.data.wallet.balance)
           }
           onOpenAddMoney={viewModel.openAddMoney}
         />
       </View>
       <FlashList
+        ref={list}
         contentContainerStyle={{
           paddingBottom: tabContentInset,
           paddingTop: 8,
@@ -1206,19 +1354,76 @@ function DiscoveryScreenBody({
         drawDistance={420}
         keyExtractor={(item) => item.id}
         ListEmptyComponent={
-          <EmptyState
-            actionLabel="Reset filters"
-            message="Try broadening your filters or unblocking hosts from this device."
-            onAction={() => {
-              void viewModel.savePreferences({
-                blockedHostIds: viewModel.blockedHostIds,
-                filters: defaultDiscoveryFilters,
-              });
-            }}
-            title="No hosts available"
-          />
+          (viewModel.continuingHosts || viewModel.homeQuery.isFetching) &&
+          viewModel.homeQuery.hasContinuationPage &&
+          !viewModel.homeQuery.isError ? (
+            <DiscoverySkeletonList />
+          ) : (
+            <EmptyState
+              actionLabel="Reset filters"
+              message="Try another category or broaden your filters."
+              onAction={() => {
+                viewModel.selectIntent(null);
+                void viewModel.savePreferences({
+                  blockedHostIds: viewModel.blockedHostIds,
+                  filters: defaultDiscoveryFilters,
+                });
+              }}
+              title={
+                viewModel.homeQuery.hasNextPage ||
+                viewModel.homeQuery.hasPreviousPage
+                  ? 'No hosts in this range'
+                  : 'No hosts available'
+              }
+            />
+          )
         }
-        ListFooterComponent={<View style={styles.listFooter} />}
+        ListFooterComponent={
+          <View style={styles.listFooter}>
+            {viewModel.visibleHosts.length === 0 &&
+            viewModel.homeQuery.hasNextPage &&
+            !viewModel.homeQuery.isFetching &&
+            !viewModel.homeQuery.isError &&
+            !viewModel.continuingHosts ? (
+              <Button
+                title="Load more hosts"
+                variant="secondary"
+                testID="discovery-load-more"
+                onPress={() => {
+                  void viewModel.homeQuery.fetchNextPage({
+                    cancelRefetch: false,
+                  });
+                }}
+              />
+            ) : null}
+            {viewModel.homeQuery.isFetchingNextPage ||
+            (viewModel.continuingHosts &&
+              !viewModel.homeQuery.continuationIsPrevious) ? (
+              <ActivityIndicator
+                accessibilityLabel="Loading more hosts"
+                color={ui.color.text.primary}
+              />
+            ) : null}
+            {viewModel.homeQuery.isError &&
+            !viewModel.homeQuery.isFetchPreviousPageError ? (
+              <ErrorState
+                title={
+                  viewModel.homeQuery.isFetchNextPageError
+                    ? 'Could not load more hosts'
+                    : 'Could not refresh hosts'
+                }
+                message={normalizeApiError(viewModel.homeQuery.error).message}
+                onRetry={() => {
+                  if (viewModel.homeQuery.isFetchNextPageError)
+                    void viewModel.homeQuery.fetchNextPage({
+                      cancelRefetch: false,
+                    });
+                  else void viewModel.refreshAll();
+                }}
+              />
+            ) : null}
+          </View>
+        }
         ListHeaderComponent={
           <View style={styles.screenStack}>
             {viewModel.banner === null ? null : (
@@ -1240,11 +1445,57 @@ function DiscoveryScreenBody({
                 <Text style={styles.featuredTitle}>Featured Experts</Text>
                 <RandomCallButton onPress={viewModel.startRandomVoiceCall} />
               </View>
-              <ExpertCategoryStrip />
+              <ExpertCategoryStrip
+                categories={viewModel.categories}
+                onSelect={viewModel.selectIntent}
+                selected={viewModel.selectedIntent}
+                metadata={viewModel.homeQuery.metadata}
+              />
+              {viewModel.homeQuery.hasPreviousPage &&
+              !viewModel.homeQuery.isFetchPreviousPageError ? (
+                <Button
+                  title="Load earlier hosts"
+                  variant="secondary"
+                  testID="discovery-load-earlier"
+                  loading={
+                    viewModel.homeQuery.isFetchingPreviousPage ||
+                    (viewModel.continuingHosts &&
+                      viewModel.homeQuery.continuationIsPrevious)
+                  }
+                  disabled={
+                    viewModel.homeQuery.isFetching ||
+                    viewModel.homeQuery.isError
+                  }
+                  onPress={() => {
+                    void viewModel.homeQuery.fetchPreviousPage({
+                      cancelRefetch: false,
+                    });
+                  }}
+                />
+              ) : viewModel.homeQuery.isFetchPreviousPageError ? (
+                <ErrorState
+                  title="Could not load earlier hosts"
+                  message="Your loaded Hosts remain available. Please retry."
+                  onRetry={() => {
+                    void viewModel.homeQuery.fetchPreviousPage({
+                      cancelRefetch: false,
+                    });
+                  }}
+                />
+              ) : null}
             </View>
           </View>
         }
-        maintainVisibleContentPosition={{ disabled: true }}
+        maintainVisibleContentPosition={{ disabled: false }}
+        onEndReached={() => {
+          if (
+            viewModel.homeQuery.hasNextPage &&
+            !viewModel.homeQuery.isFetching &&
+            !viewModel.homeQuery.isError
+          )
+            void viewModel.homeQuery.fetchNextPage({ cancelRefetch: false });
+        }}
+        onEndReachedThreshold={0.5}
         onMomentumScrollBegin={() => {
           setListInteracting(true);
         }}
@@ -1263,7 +1514,10 @@ function DiscoveryScreenBody({
           }
         }}
         overScrollMode="never"
-        refreshing={viewModel.hostsQuery.isRefetching}
+        refreshing={
+          viewModel.homeQuery.isRefetching &&
+          !viewModel.homeQuery.isFetchingNextPage
+        }
         renderItem={({ item }) => (
           <View style={styles.listItemWrap}>
             <DiscoveryHostCard
@@ -1312,11 +1566,11 @@ export function DiscoveryHomeScreen() {
 
 export function DiscoveryFiltersScreen() {
   const router = useRouter();
-  const viewModel = useDiscoveryViewModel();
+  const viewModel = useDiscoveryViewModel(false);
 
   if (
     viewModel.preferencesState.kind === 'loading' ||
-    viewModel.hostsQuery.isPending
+    viewModel.homeQuery.isPending
   ) {
     return (
       <ScrollScreen testID="discovery-filters-screen">
@@ -1333,8 +1587,8 @@ export function DiscoveryFiltersScreen() {
     );
   }
 
-  if (viewModel.hostsQuery.isError) {
-    const error = normalizeApiError(viewModel.hostsQuery.error);
+  if (viewModel.homeQuery.isError) {
+    const error = normalizeApiError(viewModel.homeQuery.error);
 
     return (
       <Screen testID="discovery-filters-screen">
@@ -1378,6 +1632,7 @@ export function DiscoveryFiltersScreen() {
         appliedFilters={viewModel.preferences.filters}
         draftFilters={viewModel.draftFilters}
         hostCountLabel={formatFilterCountLabel(viewModel.previewCount)}
+        languages={viewModel.availableLanguages}
         onApply={() => {
           void viewModel
             .savePreferences({
@@ -1936,6 +2191,14 @@ const styles = StyleSheet.create({
   },
   profileVoicePreviewTriggerCompact: {
     marginTop: 7,
+  },
+  profileVoiceUnavailable: {
+    color: ui.color.text.tertiary,
+    fontFamily: ui.font.medium,
+    fontSize: 10,
+    lineHeight: 14,
+    marginTop: 8,
+    textAlign: 'center',
   },
   profileVoicePlayback: {
     color: ui.color.text.tertiary,

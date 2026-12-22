@@ -3,7 +3,6 @@ import {
   type ConversationOrbProps,
 } from './ConversationOrbFallback';
 
-export { ConversationOrbFallback };
 export type { ConversationOrbProps };
 
 export function ConversationOrb(props: ConversationOrbProps) {

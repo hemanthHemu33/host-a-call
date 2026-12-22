@@ -6,15 +6,28 @@ const {
   withDangerousMod,
 } = require('expo/config-plugins');
 
-module.exports = function withLocalApiNetworkSecurity(expoConfig) {
+module.exports = function withLocalApiNetworkSecurity(
+  expoConfig,
+  { enabled = false } = {},
+) {
   let config = withAndroidManifest(expoConfig, (androidConfig) => {
     const application = AndroidConfig.Manifest.getMainApplicationOrThrow(
       androidConfig.modResults,
     );
-    application.$['android:networkSecurityConfig'] =
-      '@xml/network_security_config';
+    if (enabled === true) {
+      application.$['android:networkSecurityConfig'] =
+        '@xml/network_security_config';
+    } else if (
+      application.$['android:networkSecurityConfig'] ===
+      '@xml/network_security_config'
+    ) {
+      delete application.$['android:networkSecurityConfig'];
+      application.$['android:usesCleartextTraffic'] = 'false';
+    }
     return androidConfig;
   });
+
+  if (enabled !== true) return config;
 
   config = withDangerousMod(config, [
     'android',

@@ -1,17 +1,9 @@
 import { z } from 'zod';
-
 import {
-  reportKindSchema,
-  type Report,
-  type ReportKind,
-} from '@connecto/domain';
-
-import {
-  loadDiscoveryPreferences,
-  persistDiscoveryPreferences,
-} from '@/features/discovery/discovery.storage';
+  submitSafetyReport,
+  type SafetyReportCategory,
+} from '@/features/safety/safety.api';
 import { secureStorage } from '@/platform/secure-storage';
-import { frontendServices } from '@/services/adapters';
 
 const readParam = (value: string | string[] | undefined) =>
   Array.isArray(value) ? value[0] : value;
@@ -23,7 +15,7 @@ const optionalNonEmptyRouteParam = z
   .catch(undefined);
 const optionalIsoRouteParam = z.iso.datetime().optional().catch(undefined);
 
-export const callSafetyRuntimeConfigSchema = z.object({
+const callSafetyRuntimeConfigSchema = z.object({
   addMoneyGraceMs: z.coerce.number().int().positive().catch(90_000),
   lowBalanceModalThresholdMs: z.coerce.number().int().positive().catch(60_000),
   lowBalanceWarningThresholdMs: z.coerce
@@ -37,7 +29,7 @@ export type CallSafetyRuntimeConfig = z.infer<
   typeof callSafetyRuntimeConfigSchema
 >;
 
-export const parseCallSafetyRuntimeConfig = (
+const parseCallSafetyRuntimeConfig = (
   input: Record<string, string | undefined>,
 ): CallSafetyRuntimeConfig =>
   callSafetyRuntimeConfigSchema.parse({
@@ -56,7 +48,7 @@ export const callSafetyRuntimeConfig = parseCallSafetyRuntimeConfig(
 export type CallSummaryEndReason =
   'balance-zero' | 'manual' | 'reconnect-timeout' | 'report-submit-end';
 
-export const callSummaryEndReasonSchema = z.enum([
+const callSummaryEndReasonSchema = z.enum([
   'balance-zero',
   'manual',
   'reconnect-timeout',
@@ -72,7 +64,7 @@ const normalizeCallSummaryEndReason = (
     ? reason
     : 'manual';
 
-export const callSummaryRouteParamsSchema = z.object({
+const callSummaryRouteParamsSchema = z.object({
   callId: z.string().min(1).optional(),
   connectedDurationMs: z.coerce.number().int().nonnegative().catch(0),
   endedAtIso: z.iso.datetime().optional(),
@@ -146,7 +138,7 @@ export const createCallSummaryRouteParams = (input: {
       : { videoDurationMs: input.videoDurationMs }),
   });
 
-export const callReportRouteParamsSchema = z.object({
+const callReportRouteParamsSchema = z.object({
   callId: z.string().min(1).optional(),
   connectedDurationMs: z.coerce.number().int().nonnegative().catch(0),
   hostId: z.string().min(1).optional(),
@@ -177,72 +169,45 @@ export const parseCallReportRouteParams = (
     sessionId: readParam(params.sessionId),
   });
 
-export const createCallReportRouteParams = (input: {
-  callId: string;
-  connectedDurationMs: number;
-  hostId: string;
-  hostName: string;
-  mediaMode: 'video' | 'voice';
-  remainingBalancePaise: number;
-  sessionId: string;
-}) =>
-  callReportRouteParamsSchema.parse({
-    callId: input.callId,
-    connectedDurationMs: input.connectedDurationMs,
-    hostId: input.hostId,
-    hostName: input.hostName,
-    mediaMode: input.mediaMode,
-    remainingBalancePaise: input.remainingBalancePaise,
-    sessionId: input.sessionId,
-  });
-
-export const callReportCategorySchema = z.enum([
+const callReportCategorySchema = z.enum([
   'abusive-behaviour',
   'explicit-content',
   'fraud-or-scam',
-  'quality-or-technical',
   'safety-concern',
 ]);
 export type CallReportCategory = z.infer<typeof callReportCategorySchema>;
 
 type CallReportCategoryOption = {
   description: string;
-  kind: ReportKind;
+  category: SafetyReportCategory;
   label: string;
   value: CallReportCategory;
 };
 
 export const callReportCategories = [
   {
-    description: 'Harassment, threats, or coercive behaviour from the host.',
-    kind: reportKindSchema.enum.host,
+    description: 'Harassment, threats, or coercive behaviour during the call.',
+    category: 'HARASSMENT',
     label: 'Abusive behaviour',
     value: 'abusive-behaviour',
   },
   {
     description:
       'Sexual, explicit, or otherwise unsafe content during the call.',
-    kind: reportKindSchema.enum.content,
+    category: 'INAPPROPRIATE_BEHAVIOR',
     label: 'Explicit content',
     value: 'explicit-content',
   },
   {
     description: 'Payment manipulation, scams, or identity misrepresentation.',
-    kind: reportKindSchema.enum.payment,
+    category: 'FRAUD_SCAM',
     label: 'Fraud or scam',
     value: 'fraud-or-scam',
   },
   {
     description:
-      'Severe call-quality, recording, or technical reliability issues.',
-    kind: reportKindSchema.enum.call,
-    label: 'Quality or technical',
-    value: 'quality-or-technical',
-  },
-  {
-    description:
       'Anything safety-related that does not fit the other categories.',
-    kind: reportKindSchema.enum.call,
+    category: 'OTHER',
     label: 'Safety concern',
     value: 'safety-concern',
   },
@@ -253,7 +218,7 @@ const callReportCategoryMap = new Map<
   CallReportCategoryOption
 >(callReportCategories.map((option) => [option.value, option]));
 
-export const resolveCallReportCategory = (value: CallReportCategory) => {
+const resolveCallReportCategory = (value: CallReportCategory) => {
   const resolved = callReportCategoryMap.get(value);
 
   if (resolved === undefined) {
@@ -266,29 +231,25 @@ export const resolveCallReportCategory = (value: CallReportCategory) => {
 export type CallReportContext = {
   callId: string;
   connectedDurationMs: number;
-  customerId: string;
-  hostId: string;
-  hostName: string;
+  customerId?: string;
+  reportedUserId: string;
+  reportedUserName: string;
   mediaMode: 'video' | 'voice';
-  remainingBalancePaise: number;
+  remainingBalancePaise?: number;
   sessionId: string;
 };
 
-export const callReportDraftEvidenceSchema = z.object({
+const callReportDraftEvidenceSchema = z.object({
   callId: z.string().min(1),
   capturedAtIso: z.iso.datetime(),
   connectedDurationMs: z.number().int().nonnegative(),
-  hostId: z.string().min(1),
-  hostName: z.string().min(1),
+  reportedUserId: z.string().min(1),
+  reportedUserName: z.string().min(1),
   mediaMode: z.enum(['video', 'voice']),
-  remainingBalancePaise: z.number().int().nonnegative(),
   sessionId: z.string().min(1),
 });
-export type CallReportDraftEvidence = z.infer<
-  typeof callReportDraftEvidenceSchema
->;
 
-export const callReportDraftSchema = z.object({
+const callReportDraftSchema = z.object({
   category: callReportCategorySchema.nullable(),
   comments: z.string(),
   evidence: callReportDraftEvidenceSchema,
@@ -297,10 +258,28 @@ export const callReportDraftSchema = z.object({
 });
 export type CallReportDraft = z.infer<typeof callReportDraftSchema>;
 
-const callReportDraftStorageKey = 'connecto.call.report.draft';
+const legacyCallReportDraftSchema = callReportDraftSchema.extend({
+  evidence: callReportDraftEvidenceSchema
+    .omit({ reportedUserId: true, reportedUserName: true })
+    .extend({ hostId: z.string().min(1), hostName: z.string().min(1) }),
+});
 
-const buildDraftIdempotencyKey = (context: CallReportContext) =>
-  `call-report:${context.sessionId}:${context.callId}:${String(Date.now())}`;
+const callReportDraftStorageKey = 'connecto.call.report.draft';
+let draftStorageQueue: Promise<void> = Promise.resolve();
+
+const queueDraftStorageOperation = <T>(
+  operation: () => Promise<T>,
+): Promise<T> => {
+  const result = draftStorageQueue.then(operation);
+  draftStorageQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+};
+
+const buildDraftIdempotencyKey = () =>
+  `call-report:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}:${Math.random().toString(36).slice(2)}`;
 
 export const createCallReportDraft = (
   context: CallReportContext,
@@ -311,54 +290,70 @@ export const createCallReportDraft = (
     callId: context.callId,
     capturedAtIso: new Date().toISOString(),
     connectedDurationMs: Math.max(0, Math.trunc(context.connectedDurationMs)),
-    hostId: context.hostId,
-    hostName: context.hostName,
+    reportedUserId: context.reportedUserId,
+    reportedUserName: context.reportedUserName,
     mediaMode: context.mediaMode,
-    remainingBalancePaise: Math.max(
-      0,
-      Math.trunc(context.remainingBalancePaise),
-    ),
     sessionId: context.sessionId,
   },
-  idempotencyKey: buildDraftIdempotencyKey(context),
+  idempotencyKey: buildDraftIdempotencyKey(),
   lastUpdatedAtIso: new Date().toISOString(),
 });
 
 export const isCallReportDraftForContext = (
   draft: CallReportDraft,
-  context: Pick<CallReportContext, 'callId' | 'sessionId'>,
+  context: Pick<CallReportContext, 'callId' | 'sessionId' | 'reportedUserId'>,
 ) =>
   draft.evidence.callId === context.callId &&
-  draft.evidence.sessionId === context.sessionId;
+  draft.evidence.sessionId === context.sessionId &&
+  draft.evidence.reportedUserId === context.reportedUserId;
 
 export const loadCallReportDraft =
   async (): Promise<CallReportDraft | null> => {
-    const raw = await secureStorage.getItemAsync(callReportDraftStorageKey);
+    const raw = await queueDraftStorageOperation(() =>
+      secureStorage.getItemAsync(callReportDraftStorageKey),
+    );
 
     if (raw === null) {
       return null;
     }
 
     try {
-      return callReportDraftSchema.parse(JSON.parse(raw) as unknown);
+      const parsed = JSON.parse(raw) as unknown;
+      const current = callReportDraftSchema.safeParse(parsed);
+      if (current.success) return current.data;
+
+      const legacy = legacyCallReportDraftSchema.parse(parsed);
+      const { hostId, hostName, ...evidence } = legacy.evidence;
+      return callReportDraftSchema.parse({
+        ...legacy,
+        evidence: {
+          ...evidence,
+          reportedUserId: hostId,
+          reportedUserName: hostName,
+        },
+      });
     } catch {
-      await secureStorage.deleteItemAsync(callReportDraftStorageKey);
+      await clearCallReportDraft();
       return null;
     }
   };
 
 export const persistCallReportDraft = async (draft: CallReportDraft) => {
   const parsed = callReportDraftSchema.parse(draft);
-  await secureStorage.setItemAsync(
-    callReportDraftStorageKey,
-    JSON.stringify(parsed),
+  await queueDraftStorageOperation(() =>
+    secureStorage.setItemAsync(
+      callReportDraftStorageKey,
+      JSON.stringify(parsed),
+    ),
   );
 
   return parsed;
 };
 
 export const clearCallReportDraft = async () => {
-  await secureStorage.deleteItemAsync(callReportDraftStorageKey);
+  await queueDraftStorageOperation(() =>
+    secureStorage.deleteItemAsync(callReportDraftStorageKey),
+  );
 };
 
 export const updateCallReportDraft = (
@@ -368,10 +363,15 @@ export const updateCallReportDraft = (
   callReportDraftSchema.parse({
     ...draft,
     ...patch,
+    idempotencyKey:
+      (patch.category !== undefined && patch.category !== draft.category) ||
+      (patch.comments !== undefined && patch.comments !== draft.comments)
+        ? buildDraftIdempotencyKey()
+        : draft.idempotencyKey,
     lastUpdatedAtIso: new Date().toISOString(),
   });
 
-export const buildCallReportDescription = (draft: CallReportDraft) => {
+const buildCallReportDescription = (draft: CallReportDraft) => {
   const category =
     draft.category === null ? null : resolveCallReportCategory(draft.category);
 
@@ -380,71 +380,44 @@ export const buildCallReportDescription = (draft: CallReportDraft) => {
     draft.comments.trim().length > 0
       ? `Comments: ${draft.comments.trim()}`
       : 'Comments: No additional comments provided.',
-    `Evidence: ${draft.evidence.mediaMode} call ${draft.evidence.callId} with ${draft.evidence.hostName} (${draft.evidence.hostId}), captured at ${draft.evidence.capturedAtIso}, connected ${formatCallSafetyDuration(draft.evidence.connectedDurationMs)}, estimated balance remaining ${formatPaise(draft.evidence.remainingBalancePaise)}.`,
+    `Call: ${draft.evidence.sessionId}.`,
   ].join('\n');
 };
 
-const inFlightCallReports = new Map<string, Promise<Report>>();
-const completedCallReports = new Map<string, Report>();
+const inFlightCallReports = new Map<
+  string,
+  ReturnType<typeof submitSafetyReport>
+>();
 
 export interface CallReportAdapter {
   submitReport(input: {
     draft: CallReportDraft;
-    reporterId: string;
-  }): Promise<Report>;
+  }): ReturnType<typeof submitSafetyReport>;
 }
 
 export const callReportAdapter: CallReportAdapter = {
-  submitReport: async ({ draft, reporterId }) => {
-    const completed = completedCallReports.get(draft.idempotencyKey);
-
-    if (completed !== undefined) {
-      return completed;
-    }
-
+  submitReport: async ({ draft }) => {
     const inFlight = inFlightCallReports.get(draft.idempotencyKey);
 
     if (inFlight !== undefined) {
       return inFlight;
     }
 
-    const category =
-      draft.category === null
-        ? reportKindSchema.enum.call
-        : resolveCallReportCategory(draft.category).kind;
-
-    const request = frontendServices.report
-      .createReport({
-        description: buildCallReportDescription(draft),
-        kind: category,
-        reporterId,
-        targetId: draft.evidence.hostId,
-      })
-      .then((report) => {
-        completedCallReports.set(draft.idempotencyKey, report);
-        return report;
-      })
-      .finally(() => {
-        inFlightCallReports.delete(draft.idempotencyKey);
-      });
+    if (draft.category === null) throw new Error('Choose a report category.');
+    const request = submitSafetyReport({
+      reportedUserId: draft.evidence.reportedUserId,
+      category: resolveCallReportCategory(draft.category).category,
+      description: buildCallReportDescription(draft),
+      sessionId: draft.evidence.sessionId,
+      idempotencyKey: draft.idempotencyKey,
+    }).finally(() => {
+      inFlightCallReports.delete(draft.idempotencyKey);
+    });
 
     inFlightCallReports.set(draft.idempotencyKey, request);
 
     return request;
   },
-};
-
-export const blockHostAfterCall = async (hostId: string) => {
-  const preferences = await loadDiscoveryPreferences();
-
-  if (preferences.blockedHostIds.includes(hostId)) {
-    return preferences;
-  }
-
-  return persistDiscoveryPreferences({
-    ...preferences,
-    blockedHostIds: [...preferences.blockedHostIds, hostId],
-  });
 };
 
 export const formatCallSafetyDuration = (durationMs: number) => {

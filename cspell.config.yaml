@@ -1,6 +1,6 @@
 $schema: https://raw.githubusercontent.com/streetsidesoftware/cspell/main/cspell.schema.json
 version: '0.2'
-language: en
+language: en,en-GB
 useGitignore: true
 files:
   - '**/*.{css,json,md,ts,tsx,yaml,yml}'
@@ -12,7 +12,173 @@ ignorePaths:
   - node_modules/**
   - pnpm-lock.yaml
   - '**/*.tsbuildinfo'
+  # Generated Android emulator carrier profiles, also excluded by Prettier.
+  - /modem_simulator/**
+ignoreRegExpList:
+  # Encoded bytes are not words; keep checking the surrounding URL text.
+  - '/%[0-9a-f]{2}/gi'
+overrides:
+  # Approved provider and literal package/format names.
+  - filename:
+      - backend/samvad-api/src/modules/admin-staff/**
+      - docs/staff-access-integration.md
+      - pnpm-workspace.yaml
+      - scripts/qa/dependency-compatibility.test.mjs
+      - cspell.config.yaml
+    words: [SendGrid, xmldom, browserslist, minimatch, smol, vite, pbxproj]
+  - filename:
+      - backend/samvad-api/src/modules/hosts/hosts.service.ts
+      - backend/samvad-api/src/modules/hosts/hosts.payout-methods.spec.ts
+      - cspell.config.yaml
+    # MongoDB driver write concern option, not prose.
+    words: [wtimeout]
+  # cspell:ignore ftyp moov mvhd trak mdia hdlr soun mdat qaab testhost testcode sess adhdr digilockerid ABCPS ABCSR smhd fixturelegacy Efmt
+  - filename: '**/*.svg'
+    dictionaries: [html]
+  - filename: ci-templates/**
+    dictionaries: [bash, powershell, python]
+  - filename: '**/*.ps1.template'
+    languageId: powershell
+  - filename: '**/*.sh.template'
+    languageId: shellscript
+  - filename:
+      - backend/samvad-api/src/modules/storage/voice-introduction.ts
+      - backend/samvad-api/src/modules/storage/voice-introduction.spec.ts
+      - backend/samvad-api/src/modules/storage/test/voice-introduction.fixture.ts
+    # ISO BMFF box and audio handler identifiers, not prose.
+    words: [ftyp, moov, mvhd, trak, mdia, hdlr, soun, mdat]
+  - filename: '**/*.{spec.ts,test.ts,test.tsx,test.mjs}'
+    # Deliberately synthetic test identifiers; do not rename provider payloads.
+    words: [qaab, testhost, testcode, sess]
+  - filename: backend/samvad-api/src/modules/verification/**
+    words: [adhdr, digilockerid, ABCPS, ABCSR]
+  - filename: backend/samvad-api/src/modules/auth/auth.service.ts
+    words: [smhd]
+  - filename: scripts/qa/admin-browser-fixture.mjs
+    words: [fixturelegacy, Efmt]
+  - filename:
+      - backend/samvad-api/src/database/integrity-audit.ts
+      - backend/samvad-api/scripts/audit-integrity.live.test.cjs
+      - cspell.config.yaml
+    # Literal Mongoose collection names; preserve the actual database contract.
+    words:
+      - adminusers
+      - callerprofiles
+      - hostapplications
+      - callerwallets
+      - hostearningswallets
+      - calleraccountclosures
+      - hostaccountclosures
+      - authsessions
+      - wallettransactions
+      - hostearningtransactions
+      - videoconsents
+      - callsessions
+      - callratings
+      - safetyreports
+      - userblocks
+      - supporttickets
+      - notificationrecords
+      - adminauthsessions
+      - auditlogs
 words:
+  - uncacheable
+  # Razorpay refund identifier prefix and MongoDB explain stage.
+  - rfnd
+  - COLLSCAN
+  - multikey
+  # Product, provider, people and place names used by the existing application.
+  - Samvad
+  - Saathi
+  - DigiLocker
+  - UIDAI
+  - MeitY
+  - Ananya
+  - Rajesh
+  - Simran
+  - Vikram
+  - Kavita
+  - Kumar
+  - Teja
+  - Gachibowli
+  - Deshmukh
+  - Malhotra
+  - Guntur
+  - IAMAI
+  - Dostt
+  - Sahi
+  - FRND
+  - Lokal
+  - Reportal
+  - Dimezis
+  # API, platform, tooling and operations terminology verified in source.
+  - pincode
+  - resends
+  - uuidv
+  - backpressure
+  - unstub
+  - nonterminal
+  - noncanonical
+  - nonunique
+  - unscanned
+  - unbilled
+  - unconfigured
+  - maxlength
+  - unsubmitted
+  - rnfb
+  - rediss
+  - metatype
+  - UPIs
+  - PKCE
+  - PaytmMP
+  - LOCALAPPDATA
+  - PEXPIRE
+  - autobuild
+  - pipefail
+  - sessionless
+  - finalizer
+  - logcat
+  - backgrounding
+  - getprop
+  - remarketing
+  - cooldowns
+  - UIManager
+  - handleback
+  - checkmarks
+  - numkeys
+  - jwtid
+  - nonmobile
+  - nonboolean
+  - hostprofiles
+  - inspectable
+  - refreshable
+  - upserts
+  - nosniff
+  - SISMEMBER
+  - SCARD
+  - unparseable
+  - elif
+  - mypy
+  - mvnw
+  - noninteger
+  - rollups
+  - EMFILE
+  - AVDs
+  - codegen
+  - unwired
+  - unvalidated
+  - reauthentication
+  - nonblank
+  - nonlocal
+  - predeclared
+  - topup
+  - protobufjs
+  - Knip
+  - dbpath
+  - logpath
+  - BMFF
+  - LASTEXITCODE
+  - lockfiles
   - aadhaar
   - Aarav
   - Aarohi
@@ -191,3 +357,16 @@ words:
   - xact
   - Segoe
   - Zustand
+  - wallettransactions
+  - callsessions
+  - hostearningtransactions
+  - safetyreports
+  - supporttickets
+  - voiceuploads
+  - kycdocumentdeletions
+  - SSEKMS
+  - AWSKMS
+  - maxmemory
+  - noeviction
+  - PITR
+  - SendGrid

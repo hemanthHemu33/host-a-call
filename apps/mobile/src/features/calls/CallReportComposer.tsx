@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Flag, ShieldAlert } from 'lucide-react-native';
 
@@ -16,7 +16,6 @@ import {
   clearCallReportDraft,
   createCallReportDraft,
   formatCallSafetyDuration,
-  formatPaise,
   isCallReportDraftForContext,
   loadCallReportDraft,
   persistCallReportDraft,
@@ -29,6 +28,7 @@ import {
 type CallReportComposerProps = {
   context: CallReportContext;
   onCancel?: () => void;
+  onSupport?: () => void;
   onSubmitted?: (result: { endedCall: boolean }) => void;
   showSubmitAndEnd: boolean;
 };
@@ -38,6 +38,7 @@ type SubmissionMode = 'submit' | 'submit-and-end' | null;
 export function CallReportComposer({
   context,
   onCancel,
+  onSupport,
   onSubmitted,
   showSubmitAndEnd,
 }: CallReportComposerProps) {
@@ -46,10 +47,19 @@ export function CallReportComposer({
   const [draftLoading, setDraftLoading] = useState(true);
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [draftStorageWarning, setDraftStorageWarning] = useState<string | null>(
+    null,
+  );
   const [submissionMode, setSubmissionMode] = useState<SubmissionMode>(null);
+  const draftRef = useRef<CallReportDraft | null>(null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
   const draftEvidenceSeedRef = useRef({
     connectedDurationMs: context.connectedDurationMs,
-    remainingBalancePaise: context.remainingBalancePaise,
   });
 
   const loading = submissionMode !== null;
@@ -58,15 +68,54 @@ export function CallReportComposer({
     createCallReportDraft({
       ...context,
       connectedDurationMs: context.connectedDurationMs,
-      remainingBalancePaise: context.remainingBalancePaise,
     });
+
+  const queueDraftSave = useCallback((next: CallReportDraft) => {
+    saveQueueRef.current = saveQueueRef.current.then(async () => {
+      try {
+        await persistCallReportDraft(next);
+        if (mountedRef.current) setDraftStorageWarning(null);
+      } catch {
+        if (mountedRef.current) {
+          setDraftStorageWarning(
+            'Draft could not be saved. Keep this screen open until your report is sent.',
+          );
+        }
+      }
+    });
+  }, []);
+
+  const scheduleDraftSave = useCallback(
+    (next: CallReportDraft) => {
+      if (pendingSaveTimerRef.current !== null)
+        clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = setTimeout(() => {
+        pendingSaveTimerRef.current = null;
+        queueDraftSave(next);
+      }, 300);
+    },
+    [queueDraftSave],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (pendingSaveTimerRef.current !== null) {
+        clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+        if (!submittingRef.current && draftRef.current !== null) {
+          queueDraftSave(draftRef.current);
+        }
+      }
+    };
+  }, [queueDraftSave]);
 
   useEffect(() => {
     draftEvidenceSeedRef.current = {
       connectedDurationMs: context.connectedDurationMs,
-      remainingBalancePaise: context.remainingBalancePaise,
     };
-  }, [context.connectedDurationMs, context.remainingBalancePaise]);
+  }, [context.connectedDurationMs]);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,26 +134,41 @@ export function CallReportComposer({
           stored !== null &&
           isCallReportDraftForContext(stored, {
             callId: context.callId,
+            reportedUserId: context.reportedUserId,
             sessionId: context.sessionId,
           })
         ) {
+          draftRef.current = stored;
           setDraft(stored);
+          queueDraftSave(stored);
           return;
         }
 
-        setDraft(
-          createCallReportDraft({
-            callId: context.callId,
-            connectedDurationMs:
-              draftEvidenceSeedRef.current.connectedDurationMs,
-            customerId: context.customerId,
-            hostId: context.hostId,
-            hostName: context.hostName,
-            mediaMode: context.mediaMode,
-            remainingBalancePaise:
-              draftEvidenceSeedRef.current.remainingBalancePaise,
-            sessionId: context.sessionId,
-          }),
+        const fresh = createCallReportDraft({
+          callId: context.callId,
+          connectedDurationMs: draftEvidenceSeedRef.current.connectedDurationMs,
+          reportedUserId: context.reportedUserId,
+          reportedUserName: context.reportedUserName,
+          mediaMode: context.mediaMode,
+          sessionId: context.sessionId,
+        });
+        draftRef.current = fresh;
+        setDraft(fresh);
+        queueDraftSave(fresh);
+      } catch {
+        if (cancelled) return;
+        const fresh = createCallReportDraft({
+          callId: context.callId,
+          connectedDurationMs: draftEvidenceSeedRef.current.connectedDurationMs,
+          reportedUserId: context.reportedUserId,
+          reportedUserName: context.reportedUserName,
+          mediaMode: context.mediaMode,
+          sessionId: context.sessionId,
+        });
+        draftRef.current = fresh;
+        setDraft(fresh);
+        setDraftStorageWarning(
+          'Saved drafts are unavailable. Keep this screen open until your report is sent.',
         );
       } finally {
         if (!cancelled) {
@@ -120,61 +184,57 @@ export function CallReportComposer({
     };
   }, [
     context.callId,
-    context.customerId,
-    context.hostId,
-    context.hostName,
+    context.reportedUserId,
+    context.reportedUserName,
     context.mediaMode,
     context.sessionId,
+    queueDraftSave,
   ]);
-
-  useEffect(() => {
-    if (draft === null) {
-      return;
-    }
-
-    void persistCallReportDraft(draft);
-  }, [draft]);
 
   const metaBadges = useMemo(
     () => [
-      {
-        label: context.mediaMode === 'video' ? 'Video active' : 'Voice active',
-      },
-      {
-        label: `Connected ${formatCallSafetyDuration(
-          context.connectedDurationMs,
-        )}`,
-      },
-      { label: `Est. balance ${formatPaise(context.remainingBalancePaise)}` },
+      { label: context.mediaMode === 'video' ? 'Video call' : 'Voice call' },
+      ...(context.connectedDurationMs > 0
+        ? [
+            {
+              label: `Connected ${formatCallSafetyDuration(context.connectedDurationMs)}`,
+            },
+          ]
+        : []),
     ],
-    [
-      context.connectedDurationMs,
-      context.mediaMode,
-      context.remainingBalancePaise,
-    ],
+    [context.connectedDurationMs, context.mediaMode],
   );
 
   const updateCategory = (category: CallReportCategory) => {
-    setDraft((current) =>
-      current === null
-        ? updateCallReportDraft(createCallReportDraft(context), { category })
-        : updateCallReportDraft(current, { category }),
+    if (pendingSaveTimerRef.current !== null) {
+      clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+    }
+    const next = updateCallReportDraft(
+      draftRef.current ?? createCallReportDraft(context),
+      { category },
     );
+    draftRef.current = next;
+    setDraft(next);
+    queueDraftSave(next);
     setCategoryError(null);
     setSubmitError(null);
   };
 
   const updateComments = (comments: string) => {
-    setDraft((current) =>
-      current === null
-        ? updateCallReportDraft(createCallReportDraft(context), { comments })
-        : updateCallReportDraft(current, { comments }),
+    const next = updateCallReportDraft(
+      draftRef.current ?? createCallReportDraft(context),
+      { comments },
     );
+    draftRef.current = next;
+    setDraft(next);
+    scheduleDraftSave(next);
     setSubmitError(null);
   };
 
   const submit = async (mode: Exclude<SubmissionMode, null>) => {
-    const currentDraft = draft ?? createCallReportDraft(context);
+    if (submittingRef.current) return;
+    const currentDraft = draftRef.current ?? createCallReportDraft(context);
 
     if (currentDraft.category === null) {
       setCategoryError('Choose a report category.');
@@ -182,6 +242,11 @@ export function CallReportComposer({
       return;
     }
 
+    submittingRef.current = true;
+    if (pendingSaveTimerRef.current !== null) {
+      clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+    }
     setSubmissionMode(mode);
     setSubmitError(null);
 
@@ -190,13 +255,27 @@ export function CallReportComposer({
         comments: currentDraft.comments,
       });
 
-      setDraft(preparedDraft);
-      await persistCallReportDraft(preparedDraft);
+      draftRef.current = preparedDraft;
+      await saveQueueRef.current;
+      try {
+        await persistCallReportDraft(preparedDraft);
+        setDraftStorageWarning(null);
+      } catch {
+        setDraftStorageWarning(
+          'Draft could not be saved. Keep this screen open until your report is sent.',
+        );
+      }
       await callReportAdapter.submitReport({
         draft: preparedDraft,
-        reporterId: context.customerId,
       });
-      await clearCallReportDraft();
+      try {
+        await clearCallReportDraft();
+      } catch {
+        setDraftStorageWarning(
+          'Report sent, but the saved draft could not be removed from this device.',
+        );
+      }
+      draftRef.current = null;
       setDraft(null);
       haptics.success();
       onSubmitted?.({ endedCall: mode === 'submit-and-end' });
@@ -204,6 +283,7 @@ export function CallReportComposer({
       setSubmitError(normalizeApiError(error).message);
       haptics.reject();
     } finally {
+      submittingRef.current = false;
       setSubmissionMode(null);
     }
   };
@@ -228,9 +308,8 @@ export function CallReportComposer({
               Report this call
             </Text>
             <Text style={styles.body}>
-              Tell safety what happened with {context.hostName}. The captured
-              call evidence stays attached to this draft until submission
-              succeeds.
+              Tell safety what happened with {context.reportedUserName}. Your
+              report is linked to this call for review.
             </Text>
           </View>
         </View>
@@ -261,6 +340,16 @@ export function CallReportComposer({
         )}
       </View>
 
+      {onSupport ? (
+        <Button
+          disabled={loading}
+          title="Call quality or technical issue? Contact support"
+          variant="secondary"
+          onPress={onSupport}
+          testID="call-report-support"
+        />
+      ) : null}
+
       <TextArea
         editable={!loading}
         helperText="Include names, call behaviour, or timing details that help support review this faster."
@@ -274,6 +363,13 @@ export function CallReportComposer({
 
       {submitError === null ? null : (
         <Banner message={submitError} title="Report not sent" tone="error" />
+      )}
+      {draftStorageWarning === null ? null : (
+        <Banner
+          message={draftStorageWarning}
+          title="Draft storage"
+          tone="warning"
+        />
       )}
 
       <View style={styles.actions}>

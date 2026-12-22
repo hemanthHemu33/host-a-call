@@ -31,8 +31,6 @@ export {
   Card,
   EmptyState,
   ErrorState,
-  GlassBackdrop,
-  GlassSurface,
   HostCard,
   LegalContent,
   ListRow,
