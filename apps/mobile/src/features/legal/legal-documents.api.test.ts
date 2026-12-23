@@ -81,6 +81,22 @@ describe('public legal document API', () => {
     expect(signInLegalConsent(await getSignInLegalManifest())).toBeUndefined();
   });
 
+  it('accepts a valid policy response taking longer than five seconds', async () => {
+    vi.useFakeTimers();
+    const manifest = { status: 'UNPUBLISHED', documents: [] };
+    request.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve(manifest);
+          }, 6_000);
+        }),
+    );
+    const result = expect(getSignInLegalManifest()).resolves.toEqual(manifest);
+    await vi.advanceTimersByTimeAsync(6_000);
+    await result;
+  });
+
   it('distinguishes a legal manifest timeout from a caller cancellation', async () => {
     vi.useFakeTimers();
     request.mockImplementation(
@@ -94,7 +110,7 @@ describe('public legal document API', () => {
     const pending = expect(getSignInLegalManifest()).rejects.toMatchObject({
       name: 'LegalManifestTimeoutError',
     });
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(15_000);
     await pending;
   });
 

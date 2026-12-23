@@ -129,6 +129,27 @@ export const formatE164PhoneNumber = (
 
 export const normalizePhoneDigits = (value: string) => value.replace(/\D/g, '');
 
+export function nationalPhoneDraft(value: string, country: PhoneCountry) {
+  const compact = value.replace(/[\s()-]/g, '');
+  if (/^\d*$/.test(compact) && compact.length <= country.nationalNumberLength)
+    return compact;
+  const digits = compact.replace(/^\+/, '');
+  const prefix = country.dialCode.slice(1);
+  if (!/^\d+$/.test(digits)) return null;
+  if (
+    digits.startsWith(prefix) &&
+    digits.length === prefix.length + country.nationalNumberLength
+  )
+    return digits.slice(prefix.length);
+  if (
+    compact.startsWith('0') &&
+    !compact.startsWith('00') &&
+    compact.length === country.nationalNumberLength + 1
+  )
+    return compact.slice(1);
+  return null;
+}
+
 export const otpResendCooldownSeconds = 30;
 export const otpMaxInvalidAttempts = 3;
 

@@ -105,7 +105,7 @@ export async function getSignInLegalManifest(
 ): Promise<SignInLegalManifest> {
   let payload: unknown;
   try {
-    payload = await requestLegal('/legal/sign-in', signal, 5_000);
+    payload = await requestLegal('/legal/sign-in', signal);
   } catch (error: unknown) {
     if (
       error instanceof Error &&
@@ -167,7 +167,6 @@ export async function getLegalDocument(
 async function requestLegal(
   path: string,
   signal?: AbortSignal,
-  timeoutMs = 15_000,
 ): Promise<unknown> {
   assertOtpRequestActive(signal);
   const controller = new AbortController();
@@ -175,7 +174,7 @@ async function requestLegal(
     controller.abort();
   };
   signal?.addEventListener('abort', abort, { once: true });
-  const deadline = setTimeout(abort, timeoutMs);
+  const deadline = setTimeout(abort, 15_000);
   try {
     const payload = await requestSamvadApi<unknown>({
       method: 'GET',

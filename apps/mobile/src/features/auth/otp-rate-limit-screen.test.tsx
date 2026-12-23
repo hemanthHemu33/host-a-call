@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import type * as NativeTypes from 'react-native';
 import type * as Runtime from '@/config/runtime';
+import type * as LegalApi from '@/features/legal/legal-documents.api';
 import { getAuthSnapshot, initialAuthStore } from '@/store/auth.store';
 import { resetNavigationSnapshot } from '@/navigation/navigation-store';
 import {
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => {
   const push = vi.fn();
   return {
     legal: vi.fn(),
+    phoneHint: vi.fn<() => Promise<string | null>>(),
     requestOtp:
       vi.fn<() => Promise<{ requestId: string; resendAfterSeconds: number }>>(),
     verifyOtp: vi.fn<() => Promise<unknown>>(),
@@ -54,6 +56,7 @@ const mocks = vi.hoisted(() => {
         ) => Promise<void>
       >(),
     blur: null as (() => void) | null,
+    keyboardShown: null as (() => void) | null,
     focusCleanups: new Set<() => void>(),
   };
 });
@@ -110,7 +113,16 @@ vi.mock('@/config/runtime', async (importOriginal) => {
 });
 vi.mock('react-native', async (importOriginal) => ({
   ...(await importOriginal<typeof NativeTypes>()),
-  Keyboard: { addListener: () => ({ remove: () => undefined }) },
+  Keyboard: {
+    addListener: (event: string, handler: () => void) => {
+      if (event === 'keyboardDidShow') mocks.keyboardShown = handler;
+      return {
+        remove: () => {
+          if (mocks.keyboardShown === handler) mocks.keyboardShown = null;
+        },
+      };
+    },
+  },
 }));
 vi.mock('expo-linear-gradient', () => ({
   LinearGradient: ({ children, ...props }: Record<string, unknown>) =>
@@ -145,7 +157,7 @@ vi.mock('./auth.storage', () => ({
   persistAuthSnapshot: mocks.persist,
 }));
 vi.mock('./phone-number-hint', () => ({
-  requestGooglePhoneNumberHint: () => Promise.resolve(null),
+  requestGooglePhoneNumberHint: mocks.phoneHint,
 }));
 vi.mock('lucide-react-native', () => {
   const Icon = (props: Record<string, unknown>) =>
@@ -186,6 +198,7 @@ describe('existing authentication screen rate-limit behavior', () => {
       .mockReset()
       .mockResolvedValue({ status: 'UNPUBLISHED', documents: [] });
     mocks.requestOtp.mockReset();
+    mocks.phoneHint.mockReset().mockResolvedValue(null);
     mocks.verifyOtp.mockReset();
     mocks.loadSnapshot.mockReset().mockResolvedValue(initialAuthStore);
     mocks.restore.mockReset().mockResolvedValue(null);
@@ -632,6 +645,84 @@ describe('existing authentication screen rate-limit behavior', () => {
       { key: 'privacy' as const, revision: 5, contentHash: 'b'.repeat(64) },
     ],
   });
+  it('accepts the unpublished API response without creating a consent receipt or automatically sending', async () => {
+    const api = await vi.importActual<typeof LegalApi>(
+      '@/features/legal/legal-documents.api',
+    );
+    const fetchPolicy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ status: 'UNPUBLISHED', documents: [] }), {
+        status: 200,
+      }),
+    );
+    try {
+      mocks.legal.mockImplementation(api.getSignInLegalManifest);
+      view = await render(<LoginScreen />);
+      await advance(20);
+      expect(fetchPolicy).toHaveBeenCalledWith(
+        expect.stringMatching(/\/legal\/sign-in$/),
+        expect.objectContaining({ method: 'GET' }),
+      );
+      expect(mocks.requestOtp).not.toHaveBeenCalled();
+      void fireEvent.press(screen.getByText('Get OTP'));
+      await flush();
+      expect(mocks.requestOtp).toHaveBeenCalledTimes(1);
+      expect(useAuthFlowStore.getState().pendingOtpChallenge).not.toBeNull();
+      expect(
+        useAuthFlowStore.getState().pendingOtpChallenge?.legalConsent,
+      ).toBeUndefined();
+    } finally {
+      fetchPolicy.mockRestore();
+    }
+  });
+  it('can reload policies with an empty phone field without sending an OTP', async () => {
+    useAuthFlowStore.getState().setNationalNumber('');
+    mocks.legal
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValue(published());
+    view = await render(<LoginScreen />);
+    void fireEvent.press(screen.getByText('Retry loading policies'));
+    await advance(20);
+    expect(mocks.legal).toHaveBeenCalledTimes(2);
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+    expect(screen.getByText('Get OTP').props).toMatchObject({ disabled: true });
+  });
+
+  it('does not replace the selected country code on an international Google number', async () => {
+    mocks.phoneHint.mockResolvedValue('+12025550167');
+    view = await render(<LoginScreen />);
+    void fireEvent.press(screen.getByTestId('login-google-phone-hint'));
+    await flush();
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+    expect(useAuthFlowStore.getState().nationalNumber).toBe('9876543210');
+    expect(
+      screen.getByText('Enter a mobile number for India (+91).'),
+    ).toBeTruthy();
+  });
+
+  it('sends exactly once for a matching international Google number', async () => {
+    mocks.phoneHint.mockResolvedValue('+91 90000 00001');
+    view = await render(<LoginScreen />);
+    void fireEvent.press(screen.getByTestId('login-google-phone-hint'));
+    await flush();
+    expect(mocks.requestOtp).toHaveBeenCalledTimes(1);
+    expect(mocks.requestOtp).toHaveBeenCalledWith(
+      expect.objectContaining({ phoneNumber: '+919000000001' }),
+    );
+  });
+  it('accepts a pasted formatted number in full and rejects a different country', async () => {
+    view = await render(<LoginScreen />);
+    const input = screen.getByDisplayValue('9876543210');
+    expect(input.props.maxLength).toBeUndefined();
+    void fireEvent.changeText(input, '+91 90000-00001');
+    expect(useAuthFlowStore.getState().nationalNumber).toBe('9000000001');
+    void fireEvent.changeText(
+      screen.getByDisplayValue('9000000001'),
+      '+1 202-555-0167',
+    );
+    expect(screen.getByDisplayValue('+1 202-555-0167')).toBeTruthy();
+    expect(screen.getByText('Get OTP').props).toMatchObject({ disabled: true });
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+  });
   it.each([
     new TypeError('Network request failed'),
     new SamvadApiError('Server unavailable', 503),
@@ -645,7 +736,9 @@ describe('existing authentication screen rate-limit behavior', () => {
       await advance(20);
       expect(mocks.legal).toHaveBeenCalledTimes(1);
       expect(mocks.requestOtp).not.toHaveBeenCalled();
-      await Promise.resolve(fireEvent.press(screen.getByText('Get OTP')));
+      await Promise.resolve(
+        fireEvent.press(screen.getByText('Retry loading policies')),
+      );
       await flush();
       await advance(20);
       expect(mocks.legal).toHaveBeenCalledTimes(2);
@@ -671,7 +764,9 @@ describe('existing authentication screen rate-limit behavior', () => {
     await advance(20);
     expect(mocks.legal).toHaveBeenCalledTimes(1);
     expect(mocks.requestOtp).not.toHaveBeenCalled();
-    await Promise.resolve(fireEvent.press(screen.getByText('Get OTP')));
+    await Promise.resolve(
+      fireEvent.press(screen.getByText('Retry loading policies')),
+    );
     await advance(20);
     expect(mocks.legal).toHaveBeenCalledTimes(2);
     expect(mocks.requestOtp).not.toHaveBeenCalled();
@@ -686,7 +781,7 @@ describe('existing authentication screen rate-limit behavior', () => {
     expect(mocks.requestOtp).not.toHaveBeenCalled();
     expect(
       screen.getByText(
-        'Terms and Privacy Policy could not be loaded. Tap Get OTP to retry.',
+        'The Terms and Privacy Policy could not be loaded. Please try again.',
       ),
     ).toBeTruthy();
   });
@@ -712,6 +807,10 @@ describe('existing authentication screen rate-limit behavior', () => {
     mocks.legal.mockResolvedValue(published());
     view = await render(<LoginScreen />);
     expect(useAuthFlowStore.getState().pendingOtpChallenge).toBeNull();
+    expect(mocks.keyboardShown).toBeTypeOf('function');
+    act(() => {
+      mocks.keyboardShown?.();
+    });
     await Promise.resolve(fireEvent.press(screen.getByText('Terms of Use')));
     expect(mocks.router.push).toHaveBeenCalledWith({
       pathname: '/legal/terms',
@@ -734,23 +833,33 @@ describe('existing authentication screen rate-limit behavior', () => {
   it('does not send an OTP while the legal manifest is still loading', async () => {
     mocks.legal.mockReturnValue(new Promise(() => undefined));
     view = await render(<LoginScreen />);
-    expect(screen.getByText('Loading...').props).toMatchObject({
+    expect(screen.getByText('Loading policies...').props).toMatchObject({
       disabled: true,
     });
-    void fireEvent.press(screen.getByText('Loading...'));
+    void fireEvent.press(screen.getByText('Loading policies...'));
+    void fireEvent.press(screen.getByTestId('login-google-phone-hint'));
     await flush();
     expect(mocks.requestOtp).not.toHaveBeenCalled();
+    expect(mocks.phoneHint).not.toHaveBeenCalled();
   });
   it('explains why OTP cannot start when the legal request is paused offline', async () => {
     onlineManager.setOnline(false);
     view = await render(<LoginScreen />);
-    void fireEvent.press(screen.getByText('Get OTP'));
-    await flush();
+    expect(screen.getByText('Get OTP').props).toMatchObject({ disabled: true });
     expect(
-      screen.getByText(
-        'Terms and Privacy Policy could not be loaded. Check your connection and try again.',
-      ),
+      screen.getByText('Reconnect to load the Terms and Privacy Policy.'),
     ).toBeTruthy();
+    expect(mocks.requestOtp).not.toHaveBeenCalled();
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await advance(20);
+    expect(() =>
+      screen.getByText('Reconnect to load the Terms and Privacy Policy.'),
+    ).toThrow('Unable to find');
+    expect(screen.getByText('Get OTP').props).toMatchObject({
+      disabled: false,
+    });
     expect(mocks.requestOtp).not.toHaveBeenCalled();
   });
   it('retries a failed manifest without silently accepting newly loaded documents', async () => {
@@ -760,10 +869,12 @@ describe('existing authentication screen rate-limit behavior', () => {
     view = await render(<LoginScreen />);
     expect(
       screen.getByText(
-        'Terms and Privacy Policy could not be loaded. Tap Get OTP to retry.',
+        'The Terms and Privacy Policy could not be loaded. Please try again.',
       ),
     ).toBeTruthy();
-    await Promise.resolve(fireEvent.press(screen.getByText('Get OTP')));
+    await Promise.resolve(
+      fireEvent.press(screen.getByText('Retry loading policies')),
+    );
     await advance(0);
     expect(mocks.requestOtp).not.toHaveBeenCalled();
     expect(useAuthFlowStore.getState().pendingOtpChallenge).toBeNull();
