@@ -62,6 +62,7 @@ import {
   getOtpErrorMessage,
   getOtpRetryAfterSeconds,
   getOtpResendRemainingSeconds,
+  nationalPhoneDraft,
   normalizePhoneDigits,
   otpMaxInvalidAttempts,
   parseAuthRuntimeConfig,
@@ -664,16 +665,17 @@ export function LoginScreen() {
   const legalRequired = mobileRuntimeConfig.providerMode !== 'mock';
   const reloadLegal = legal.refetch;
   const legalReady =
-    !legalRequired ||
-    (!legal.isPending &&
-      !legal.isFetching &&
-      !legal.isError &&
-      legal.data !== undefined);
-  const loginError =
-    error ??
-    (legal.isError
-      ? 'Terms and Privacy Policy could not be loaded. Tap Get OTP to retry.'
-      : legalConsentNotice);
+    !legalRequired || (legal.isSuccess && legal.fetchStatus === 'idle');
+  const retryPolicies =
+    legalRequired && legal.isError && legal.fetchStatus === 'idle';
+  const policyMessage =
+    legalRequired && legal.isPaused
+      ? 'Reconnect to load the Terms and Privacy Policy.'
+      : retryPolicies
+        ? legal.error instanceof SamvadApiError && legal.error.status >= 500
+          ? 'The sign-in policies are temporarily unavailable. Please try again later.'
+          : 'The Terms and Privacy Policy could not be loaded. Please try again.'
+        : legalConsentNotice;
   useFocusEffect(
     useCallback(() => {
       if (legalRequired) void reloadLegal({ cancelRefetch: false });
@@ -695,7 +697,9 @@ export function LoginScreen() {
   const haptics = useHaptics();
   const shakeStyle = useShake(shakeKey);
 
-  const normalizedNationalNumber = normalizePhoneDigits(nationalNumber);
+  const normalizedNationalNumber =
+    nationalPhoneDraft(nationalNumber, country) ?? '';
+  const countryNumberMessage = `Enter a mobile number for ${country.displayName} (${country.dialCode}).`;
   const phoneError =
     normalizedNationalNumber.length === 0
       ? 'Enter your mobile number.'
@@ -745,16 +749,6 @@ export function LoginScreen() {
     return null;
   };
 
-  const nationalNumberFromHint = (phoneNumber: string) => {
-    const digits = normalizePhoneDigits(phoneNumber);
-
-    if (digits.length <= country.nationalNumberLength) {
-      return digits;
-    }
-
-    return digits.slice(-country.nationalNumberLength);
-  };
-
   const requestOtp = async (
     nationalNumberOverride = normalizedNationalNumber,
     existingAttempt?: AbortController,
@@ -769,14 +763,7 @@ export function LoginScreen() {
     }
 
     const phoneNumber = buildPhoneNumberFromDraft(country, normalizedOverride);
-    if (!legalReady) {
-      if (legal.isError) void legal.refetch();
-      else if (!legal.isFetching)
-        setError(
-          'Terms and Privacy Policy could not be loaded. Check your connection and try again.',
-        );
-      return;
-    }
+    if (!legalReady) return;
     if (submitting && existingAttempt === undefined) return;
     if (
       sendRetry !== null &&
@@ -803,10 +790,11 @@ export function LoginScreen() {
     if (existingAttempt === undefined) setUsingPhoneHint(false);
     setError(null);
     useAuthFlowStore.getState().setLegalConsentNotice(null);
-    const legalConsent =
-      legalRequired && legal.data ? signInLegalConsent(legal.data) : undefined;
-
     try {
+      const legalConsent =
+        legalRequired && legal.data
+          ? signInLegalConsent(legal.data)
+          : undefined;
       const result = await customerAuthAdapter.requestOtp({
         phoneNumber,
         referralCode: referralCode.length > 0 ? referralCode : null,
@@ -838,6 +826,7 @@ export function LoginScreen() {
   };
 
   const requestGoogleNumberSignIn = async () => {
+    if (!legalReady) return;
     const controller = begin();
     if (controller === null) return;
     setUsingPhoneHint(true);
@@ -851,7 +840,14 @@ export function LoginScreen() {
         return;
       }
 
-      const hintedNationalNumber = nationalNumberFromHint(hintedPhoneNumber);
+      const hintedNationalNumber = nationalPhoneDraft(
+        hintedPhoneNumber,
+        country,
+      );
+      if (hintedNationalNumber?.length !== country.nationalNumberLength) {
+        setError(countryNumberMessage);
+        return;
+      }
       setNationalNumber(hintedNationalNumber);
       setReferralValidation(null);
       await requestOtp(hintedNationalNumber, controller);
@@ -865,33 +861,28 @@ export function LoginScreen() {
     }
   };
 
+  const otpButtonDisabled =
+    submitting ||
+    (!retryPolicies && (!legalReady || !isPhoneReady || sendBlocked));
   const renderOtpButton = (compact = false) => (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{
-        busy: submitting,
-        disabled:
-          !isPhoneReady ||
-          submitting ||
-          phoneHintLoading ||
-          sendBlocked ||
-          (legalRequired && legal.isFetching),
+        busy: submitting || (legalRequired && legal.isFetching),
+        disabled: otpButtonDisabled,
       }}
-      disabled={
-        !isPhoneReady ||
-        submitting ||
-        phoneHintLoading ||
-        sendBlocked ||
-        (legalRequired && legal.isFetching)
-      }
+      disabled={otpButtonDisabled}
       onPress={() => {
         haptics.mediumConfirm();
-        void requestOtp();
+        if (retryPolicies) {
+          setError(null);
+          void reloadLegal({ cancelRefetch: false });
+        } else void requestOtp();
       }}
       style={[
         styles.loginOtpButton,
         compact ? styles.loginOtpButtonCompact : null,
-        isPhoneReady ? styles.loginOtpButtonReady : null,
+        !otpButtonDisabled ? styles.loginOtpButtonReady : null,
       ]}
     >
       <Text
@@ -902,9 +893,11 @@ export function LoginScreen() {
       >
         {submitting
           ? 'Sending...'
-          : legalRequired && legal.isFetching
-            ? 'Loading...'
-            : 'Get OTP'}
+          : retryPolicies
+            ? 'Retry loading policies'
+            : legalRequired && legal.isFetching
+              ? 'Loading policies...'
+              : 'Get OTP'}
       </Text>
     </Pressable>
   );
@@ -1000,7 +993,7 @@ export function LoginScreen() {
         <Animated.View style={shakeStyle}>
           <GlassSurface
             borderColor={
-              loginError !== null
+              error !== null
                 ? ui.color.status.error
                 : phoneFocused
                   ? ui.color.brand.primary
@@ -1037,10 +1030,11 @@ export function LoginScreen() {
             <TextInput
               accessibilityLabel="Your Mobile Number"
               keyboardType="number-pad"
-              maxLength={country.nationalNumberLength}
+              editable={!submitting}
               onChangeText={(value) => {
-                setNationalNumber(normalizePhoneDigits(value));
-                setError(null);
+                const draft = nationalPhoneDraft(value, country);
+                setNationalNumber(draft ?? value);
+                setError(draft === null ? countryNumberMessage : null);
                 setReferralValidation(null);
               }}
               onBlur={() => {
@@ -1057,18 +1051,19 @@ export function LoginScreen() {
                 styles.loginPhoneInput,
                 keyboardVisible ? styles.loginPhoneInputKeyboard : null,
               ]}
-              value={normalizedNationalNumber}
+              value={nationalNumber}
             />
           </GlassSurface>
         </Animated.View>
-        <FieldMessage message={loginError} />
+        <FieldMessage message={error} />
         <Pressable
+          testID="login-google-phone-hint"
           accessibilityRole="button"
           accessibilityState={{
             busy: phoneHintLoading,
-            disabled: submitting || phoneHintLoading,
+            disabled: submitting || !legalReady,
           }}
-          disabled={submitting || phoneHintLoading}
+          disabled={submitting || !legalReady}
           onPress={() => {
             haptics.selection();
             void requestGoogleNumberSignIn();
@@ -1076,9 +1071,7 @@ export function LoginScreen() {
           style={[
             styles.googlePhoneButton,
             keyboardVisible ? styles.googlePhoneButtonKeyboard : null,
-            submitting || phoneHintLoading
-              ? styles.googlePhoneButtonDisabled
-              : null,
+            submitting || !legalReady ? styles.googlePhoneButtonDisabled : null,
           ]}
         >
           <View style={styles.googlePhoneBadge}>
@@ -1124,50 +1117,55 @@ export function LoginScreen() {
               : 'Add referral code'}
           </Text>
         </Pressable>
-        {renderOtpButton(keyboardVisible)}
-        {keyboardVisible ? null : (
-          <Text style={styles.loginTerms}>
-            By tapping, you agree to our{' '}
-            <Text
-              accessibilityRole="link"
-              onPress={() => {
-                haptics.selection();
-                router.push({
-                  pathname: '/legal/terms',
-                  params: {
-                    returnTo: '/(auth)/login',
-                    ...(legal.data?.status === 'READY'
-                      ? { revision: String(legal.data.documents[0].revision) }
-                      : {}),
-                  },
-                });
-              }}
-              style={styles.loginTermsLink}
-            >
-              Terms of Use
-            </Text>{' '}
-            and{' '}
-            <Text
-              accessibilityRole="link"
-              onPress={() => {
-                haptics.selection();
-                router.push({
-                  pathname: '/legal/privacy',
-                  params: {
-                    returnTo: '/(auth)/login',
-                    ...(legal.data?.status === 'READY'
-                      ? { revision: String(legal.data.documents[1].revision) }
-                      : {}),
-                  },
-                });
-              }}
-              style={styles.loginTermsLink}
-            >
-              Privacy Policy
-            </Text>
-            .{'\n'}All your details are 100% safe & secure.
+        {policyMessage ? (
+          <Text accessibilityLiveRegion="polite" style={styles.fieldMessage}>
+            {policyMessage}
           </Text>
-        )}
+        ) : null}
+        {renderOtpButton(keyboardVisible)}
+        <Text style={styles.loginTerms}>
+          {legalReady && legal.data?.status === 'READY'
+            ? 'By tapping, you agree to our '
+            : ''}
+          <Text
+            accessibilityRole="link"
+            onPress={() => {
+              haptics.selection();
+              router.push({
+                pathname: '/legal/terms',
+                params: {
+                  returnTo: '/(auth)/login',
+                  ...(legal.data?.status === 'READY'
+                    ? { revision: String(legal.data.documents[0].revision) }
+                    : {}),
+                },
+              });
+            }}
+            style={styles.loginTermsLink}
+          >
+            Terms of Use
+          </Text>{' '}
+          and{' '}
+          <Text
+            accessibilityRole="link"
+            onPress={() => {
+              haptics.selection();
+              router.push({
+                pathname: '/legal/privacy',
+                params: {
+                  returnTo: '/(auth)/login',
+                  ...(legal.data?.status === 'READY'
+                    ? { revision: String(legal.data.documents[1].revision) }
+                    : {}),
+                },
+              });
+            }}
+            style={styles.loginTermsLink}
+          >
+            Privacy Policy
+          </Text>
+          .{'\n'}All your details are 100% safe & secure.
+        </Text>
       </GlassSurface>
     </KeyboardScreen>
   );
@@ -1197,7 +1195,7 @@ export function ReferralCodeScreen() {
 
   const phoneNumber = buildPhoneNumberFromDraft(
     country,
-    normalizePhoneDigits(nationalNumber),
+    nationalPhoneDraft(nationalNumber, country) ?? '',
   );
 
   const capturedReferral = useRef<string | null>(null);

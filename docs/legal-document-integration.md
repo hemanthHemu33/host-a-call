@@ -119,9 +119,11 @@ For a stale pair, mobile clears only the obsolete challenge, retains phone and
 referral drafts, explains the change in the existing message area and returns to
 the existing login route. It does not automatically agree to new text or count the
 event as an incorrect OTP. Other exchange failures retain the challenge and its
-acceptance intent. Manifest requests have deadlines and cancel on blur/unmount;
-focus reloads the references. A failed manifest has an explicit Get OTP retry
-without automatically sending an OTP or accepting newly fetched versions.
+acceptance intent. The manifest uses the 15-second legal read deadline and
+cancels on blur or unmount. Focus reloads the references. On failure, **Retry
+loading policies** works with an empty phone field and fetches only the manifest.
+After recovery, **Get OTP** requires a separate tap. The Terms and Privacy links
+remain available with the keyboard open.
 
 Existing sessions and calls are not invalidated by publishing legal text. The
 existing sign-in action is the reacceptance point; an update does not introduce a
